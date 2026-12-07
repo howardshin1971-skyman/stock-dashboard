@@ -15,6 +15,7 @@
   --up: #d6322f; --down: #1f6fd1;
   --accent: #191919; --chip: #eef3fb; --chip-text: #1d4f8f;
   --warn-bg: #fff4e0; --warn-text: #8a5a00;
+  --good-bg: #e3f5ec; --good-text: #136c43; --bad-bg: #fde8e7; --bad-text: #a52521;
 }
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) .viz-root {
@@ -27,6 +28,7 @@
     --up: #f0605d; --down: #4d97f0;
     --accent: #efefef; --chip: #1c2a3d; --chip-text: #9cc4f5;
     --warn-bg: #3a2c10; --warn-text: #f2c46b;
+    --good-bg: #12301f; --good-text: #7fd6a6; --bad-bg: #3a1615; --bad-text: #f29b98;
   }
 }
 :root[data-theme="dark"] .viz-root {
@@ -39,6 +41,7 @@
   --up: #f0605d; --down: #4d97f0;
   --accent: #efefef; --chip: #1c2a3d; --chip-text: #9cc4f5;
   --warn-bg: #3a2c10; --warn-text: #f2c46b;
+  --good-bg: #12301f; --good-text: #7fd6a6; --bad-bg: #3a1615; --bad-text: #f29b98;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
@@ -62,6 +65,22 @@ button, select, input { font: inherit; color: inherit; }
 .kpi .v { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .kpi .v small { font-size: 13px; font-weight: 500; color: var(--text-secondary); }
 
+.regime { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin-bottom: 12px; }
+.regime .card { padding: 12px 14px; }
+.rg-state { display: flex; align-items: center; gap: 10px; }
+.rg-pill { font-weight: 700; font-size: 15px; padding: 3px 12px; border-radius: 999px; }
+.rg-bull { background: var(--good-bg); color: var(--good-text); }
+.rg-neutral { background: var(--surface-2); color: var(--text-primary); }
+.rg-bear { background: var(--bad-bg); color: var(--bad-text); }
+.rg-desc { color: var(--text-secondary); font-size: 13px; margin: 6px 0 4px; }
+.rg-reasons { display: flex; flex-wrap: wrap; gap: 4px; }
+.idx-head { display: flex; justify-content: space-between; align-items: baseline; }
+.idx-head b { font-size: 15px; }
+.risk-lv { font-size: 12px; padding: 1px 8px; border-radius: 999px; margin-left: 6px; font-weight: 600; }
+.lv-높음 { background: var(--bad-bg); color: var(--bad-text); }
+.lv-보통 { background: var(--surface-2); color: var(--text-secondary); }
+.lv-낮음 { background: var(--good-bg); color: var(--good-text); }
+.note { font-size: 11.5px; color: var(--text-tertiary); margin-top: 6px; }
 .filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
 .filters input[type=search] { border: 1px solid var(--border); background: var(--surface-1); border-radius: 8px; padding: 6px 10px; min-width: 180px; }
 .filters select { border: 1px solid var(--border); background: var(--surface-1); border-radius: 8px; padding: 6px 8px; }
@@ -127,6 +146,7 @@ details.method li { margin: 3px 0; color: var(--text-secondary); }
 .empty { padding: 40px; text-align: center; color: var(--text-secondary); }
 
 @media (max-width: 980px) {
+  .regime { grid-template-columns: 1fr; }
   .grid { grid-template-columns: 1fr; }
   .detail { position: static; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -150,6 +170,7 @@ details.method li { margin: 3px 0; color: var(--text-secondary); }
     <button class="btn" id="theme" title="라이트/다크 전환">🌓 테마</button>
   </header>
 
+  <section class="regime" id="regime"></section>
   <section class="kpis" id="kpis"></section>
 
   <div class="filters">
@@ -191,6 +212,8 @@ details.method li { margin: 3px 0; color: var(--text-secondary); }
       <li><b>2단계 · 수급 점수</b> — 국내: 외국인·기관 5/20일 순매수 금액(거래대금 대비)과 연속 순매수 일수. 미국: 투자자별 일별 매매 데이터가 공개되지 않아 상승일 거래량 비율·OBV로 대체.</li>
       <li><b>재무 점수</b> — PER·PBR(낮을수록), ROE·매출/이익 성장률(높을수록)의 후보 내 백분위. 적자 기업은 PER 0점.</li>
       <li><b>뉴스 점수</b> — 상위 종목의 최근 7일 뉴스 헤드라인을 Claude가 읽고 호재/악재 정도(−1~1)를 0~100으로 환산. 점수 계산은 코드가, 해설만 AI가 담당.</li>
+      <li><b>시장 체제</b> — 코스피·코스닥의 200일선 위/아래, 50일선과 200일선 교차, 200일선 기울기, 분석 종목 중 200일선 위 비율을 합산해 상승장·중립·하락장을 판정합니다. 체제에 따라 추천 수가 달라집니다(기본 20·15·8개).</li>
+      <li><b>리스크</b> — ATR(14일 평균 변동폭), 60일 연환산 변동성, 1년 최대낙폭, 코스피 대비 베타, 참고 손절선(현재가−2×ATR, 최근 20일 최저가). 변동성 상위 30%는 ‘높음’으로 표시합니다. 매매 지시가 아닌 참고 정보입니다.</li>
       <li><b>종합 점수</b> — 가중합 <span id="weights"></span>. 값이 없는 요소는 가중치에서 빠집니다.</li>
     </ul>
   </details>
@@ -251,12 +274,13 @@ async function render() {
   $("#updated").textContent = `${d.label} · 갱신 ${t.toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" })}`;
   $("#demoBadge").hidden = !d.demo;
   const w = d.weights; $("#weights").textContent = `기술 ${w.technical} · 수급 ${w.flow} · 재무 ${w.fundamental} · 뉴스 ${w.news}`;
+  renderRegime(d.regime);
   const rec = d.stocks.filter((x) => x.recommended);
   const avg = rec.reduce((a, x) => a + (x.scores.total || 0), 0) / (rec.length || 1);
   $("#kpis").innerHTML = [
     ["분석 대상", d.universe_size, "종목"],
     ["유동성 통과 → 상세 분석", `${d.analyzed} → ${d.stocks.length}`, "종목"],
-    ["추천 종목", rec.length, `평균 ${avg.toFixed(1)}점`],
+    ["추천 종목", rec.length, `평균 ${avg.toFixed(1)}점${d.regime ? " · " + d.regime.label : ""}`],
     ["AI 뉴스 요약", d.ai_enabled ? "사용" : "꺼짐", d.ai_enabled ? "상위 종목" : "API 키 필요"],
   ].map(([l, v, s]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v} <small>${s}</small></div></div>`).join("");
 
@@ -328,8 +352,48 @@ function renderDetail(x) {
       ${met("이익 성장", fmtPct(m.op_income_growth))}
       ${met("거래량 (5일/50일)", fmtNum(m.vol_ratio, 2, "배"))}
       ${flowMetrics.join("")}
-    </div></div>${ai}${news}`;
+    </div></div>${riskHtml(x)}${ai}${news}`;
   drawPrice(x);
+}
+
+function riskHtml(x) {
+  const k = x.risk; if (!k) return "";
+  const met = (l, v) => `<div class="metric"><div class="l">${l}</div><div class="v">${v}</div></div>`;
+  const p = (v) => fmtPrice(v, state.mkt);
+  return `<div class="sec"><h3>리스크${k.risk_level ? `<span class="risk-lv lv-${esc(k.risk_level)}">변동성 ${esc(k.risk_level)}</span>` : ""}</h3><div class="metrics">
+    ${met("ATR(14)", isNum(k.atr14) ? p(k.atr14) + ` <span class="cd">(${fmtNum(k.atr_pct, 1, "%")})</span>` : "–")}
+    ${met("연환산 변동성", fmtNum(k.volatility_60d, 1, "%"))}
+    ${met("베타 (코스피)", fmtNum(k.beta, 2))}
+    ${met("1년 최대낙폭", `<span class="down">${fmtNum(k.mdd_1y, 1, "%")}</span>`)}
+    ${met("참고 손절 (2×ATR)", isNum(k.stop_atr) ? p(k.stop_atr) + ` <span class="cd">${fmtPct(k.stop_atr_pct)}</span>` : "–")}
+    ${met("참고 손절 (20일 저점)", isNum(k.stop_low20) ? p(k.stop_low20) + ` <span class="cd">${fmtPct(k.stop_low20_pct)}</span>` : "–")}
+  </div><div class="note">손절선은 변동성 기준으로 계산한 참고값이며 매매 지시가 아닙니다.</div></div>`;
+}
+
+function sparkIndex(s) {
+  const P = s.prices || []; if (P.length < 2) return "";
+  const W = 300, H = 56, vals = P.flatMap((p) => [p[1], p[2]]).filter(isNum);
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  const xs = (i) => (i / (P.length - 1)) * W, ys = (v) => 4 + (1 - (v - lo) / (hi - lo || 1)) * (H - 8);
+  const path = (k) => { let d = "", pen = false; P.forEach((p, i) => { if (!isNum(p[k])) { pen = false; return; } d += (pen ? "L" : "M") + xs(i).toFixed(1) + "," + ys(p[k]).toFixed(1); pen = true; }); return d; };
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" height="${H}" width="100%" role="img" aria-label="${esc(s.name)} 최근 6개월 지수와 200일선">
+    <path d="${path(2)}" fill="none" stroke="var(--series-2)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+    <path d="${path(1)}" fill="none" stroke="var(--series-1)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+}
+
+function renderRegime(r) {
+  const el = $("#regime");
+  if (!r) { el.innerHTML = ""; el.style.display = "none"; return; }
+  el.style.display = "";
+  const idx = (r.indices || []).map((s) => `<div class="card">
+      <div class="idx-head"><b>${esc(s.name)}</b><span class="${cls(s.change_pct)}">${s.close.toLocaleString("ko-KR", { maximumFractionDigits: 2 })} · ${fmtPct(s.change_pct, 2)}</span></div>
+      <div class="legend" style="margin:4px 0 0"><span style="--c:var(--series-1)">지수</span><span style="--c:var(--series-2)">200일선</span><span>200일선 대비 ${fmtPct(s.from_ma200_pct)}</span></div>
+      ${sparkIndex(s)}</div>`).join("");
+  el.innerHTML = `<div class="card">
+      <div class="rg-state"><span class="cd">시장 체제</span><span class="rg-pill rg-${esc(r.state)}">${r.state === "bull" ? "▲" : r.state === "bear" ? "▼" : "■"} ${esc(r.label)}</span><span class="cd">추천 ${r.top_n ?? "–"}개</span></div>
+      <div class="rg-desc">${esc(r.description)}</div>
+      <div class="rg-reasons">${(r.reasons || []).map((t) => `<span class="chip">${esc(t)}</span>`).join("")}</div>
+    </div>${idx}`;
 }
 
 function drawPrice(x) {

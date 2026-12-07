@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import indicators as ind  # noqa: E402
 import news_ai  # noqa: E402
+import regime as rg  # noqa: E402
 import scoring as sc  # noqa: E402
 from common import log, now_kst  # noqa: E402
 
@@ -74,6 +75,8 @@ def run_market(mkt: str, col, cfg: dict) -> dict:
         m["code"] = code
         m["tech_raw"] = ind.technical_raw_score(m)
         rows.append(m)
+    if len(rows) < 30:
+        raise RuntimeError(f"분석 가능한 종목이 {len(rows)}개뿐입니다 (가격 수집 문제)")
     allc = pd.DataFrame(rows).set_index("code")
     # 상대강도(RS): 3·6개월 수익률의 시장 내 백분위
     rs = sc.pct_rank(allc["ret_3m"].fillna(0) * .5 + allc["ret_6m"].fillna(0) * .5)
@@ -81,7 +84,21 @@ def run_market(mkt: str, col, cfg: dict) -> dict:
     allc["score_technical"] = (allc["tech_raw"] * .6 + rs * .4).round(1)
     log(f"유동성 통과: {len(allc)}개")
 
+    # ── 시장 체제 감지 ──
+    indices = col.index_prices(cfg["lookback_days"]) if hasattr(col, "index_prices") else {}
+    breadth = float(allc["above_ma200"].mean() * 100) if len(allc) else None
+    reg = rg.detect(indices, breadth, cfg.get("regime", {}))
+    top_n = reg["top_n"] or cfg["top_n"]
+    log(f"시장 체제: {reg['label']} (점수 {reg['score']}) → 추천 {top_n}개")
+    bench = next((d["Close"] for d in indices.values() if d is not None), None)
+
     cand = allc.sort_values("score_technical", ascending=False).head(cfg["candidates_per_market"]).copy()
+
+    # ── 리스크 지표 (후보 종목) ──
+    risk = pd.DataFrame.from_dict({c: ind.risk_metrics(px[c], bench) for c in cand.index}, orient="index")
+    cand = cand.join(risk, how="left")
+    cand["risk_rank"] = sc.pct_rank(cand["atr_pct"])
+    cand["risk_level"] = cand["risk_rank"].map(ind.risk_level)
 
     # ── 2단계: 후보 종목 재무·수급 ──
     funda, flow = {}, {}
@@ -144,7 +161,7 @@ def run_market(mkt: str, col, cfg: dict) -> dict:
         stocks.append(clean({
             "rank": rank, "code": code, "name": meta["name"], "board": meta["market"],
             "sector": sector if isinstance(sector, str) else None,
-            "recommended": rank <= cfg["top_n"],
+            "recommended": rank <= top_n,
             "scores": {k: r.get(f"score_{k}") for k in ("total", "technical", "flow", "fundamental", "news")},
             "signals": signals_for(mkt, r),
             "metrics": {k: r.get(k) for k in (
@@ -154,16 +171,20 @@ def run_market(mkt: str, col, cfg: dict) -> dict:
                 "market_cap", "target_price", "analyst_rating",
                 "foreign_5d", "foreign_20d", "inst_5d", "inst_20d", "foreign_streak", "inst_streak",
                 "foreign_ratio", "foreign_ratio_chg", "updown_vol_ratio", "obv_slope") if k in r.index},
+            "risk": {k: r.get(k) for k in (
+                "risk_level", "atr14", "atr_pct", "volatility_60d", "mdd_1y", "drawdown_now",
+                "stop_atr", "stop_atr_pct", "stop_low20", "stop_low20_pct", "beta")},
             "ai": ai.get(code),
             "news": news.get(code, [])[:5],
             "prices": price_series(px[code]),
         }))
-    log(f"===== {MARKET_LABEL[mkt]} 완료: 후보 {len(stocks)}개 / 추천 {cfg['top_n']}개 =====")
+    log(f"===== {MARKET_LABEL[mkt]} 완료: 후보 {len(stocks)}개 / 추천 {top_n}개 =====")
     return {
         "market": mkt, "label": MARKET_LABEL[mkt],
         "updated_at": now_kst().isoformat(timespec="minutes"),
         "universe_size": len(uni), "analyzed": len(allc),
-        "ai_enabled": bool(ai), "weights": cfg["weights"],
+        "ai_enabled": bool(ai), "weights": cfg["weights"], "top_n": top_n,
+        "regime": reg,
         "stocks": stocks,
     }
 
@@ -173,6 +194,8 @@ def signals_for(mkt: str, r) -> list[str]:
     s = ind.technical_signals(r)
     s += sc.flow_signals_kr(r) if mkt == "kr" else sc.flow_signals_us(r)
     s += sc.fundamental_signals(r)
+    if r.get("risk_level") == "높음":
+        s.append(f"⚠ 고변동성 (일평균 변동 {r.get('atr_pct') or 0:.1f}%)")
     return s
 
 
@@ -198,13 +221,14 @@ def update_history(mkt: str, result: dict):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--market", choices=["kr", "us", "all"], default="all")
+    ap.add_argument("--market", choices=["kr", "us", "all"], default="kr")
     ap.add_argument("--demo", action="store_true", help="가짜 데이터로 실행 (인터넷 불필요)")
     args = ap.parse_args()
     cfg = load_config()
     OUT.mkdir(parents=True, exist_ok=True)
 
     markets = ["kr", "us"] if args.market == "all" else [args.market]
+    failed = []
     for mkt in markets:
         if args.demo:
             import demo
@@ -216,12 +240,17 @@ def main():
         try:
             result = run_market(mkt, col, cfg)
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             log(f"!!! {mkt} 실패: {e!r} — 기존 데이터 유지")
+            failed.append(mkt)
             continue
         result["demo"] = args.demo
         update_history(mkt, result)
         (OUT / f"{mkt}.json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
         log(f"저장: docs/data/{mkt}.json")
+    if failed:
+        sys.exit(f"수집 실패: {failed} — 위 로그를 확인하세요")
 
 
 if __name__ == "__main__":

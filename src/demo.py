@@ -64,6 +64,16 @@ class Collector:
             out[c] = pd.DataFrame({"Open": close, "High": high, "Low": low, "Close": close, "Volume": v}, index=idx)
         return out
 
+    def index_prices(self, lookback_days):
+        idx = pd.bdate_range(end=pd.Timestamp("2026-12-04"), periods=300)
+        out = {}
+        for name, drift, base in (("코스피", 0.0007, 2600), ("코스닥", -0.0002, 800)):
+            r = self.rng.normal(drift, 0.009, len(idx))
+            c = base * np.exp(np.cumsum(r))
+            out[name] = pd.DataFrame({"Open": c, "High": c * 1.004, "Low": c * 0.996, "Close": c,
+                                      "Volume": np.full(len(idx), 1e8)}, index=idx)
+        return out
+
     def fundamentals(self, code):
         g = self.rng
         return {

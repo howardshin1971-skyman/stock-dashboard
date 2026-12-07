@@ -165,3 +165,49 @@ def technical_signals(m: dict) -> list[str]:
     if m["rsi14"] and m["rsi14"] > 80:
         out.append(f"⚠ RSI 과열 ({m['rsi14']:.0f})")
     return out
+
+
+# ───────────────────────── 리스크 ─────────────────────────
+def atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
+    h, l, c = df["High"], df["Low"], df["Close"]
+    tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
+    return tr.ewm(alpha=1 / period, adjust=False).mean()
+
+
+def risk_metrics(df: pd.DataFrame, index_close: pd.Series | None = None) -> dict:
+    """변동성·손절 참고선·최대낙폭·베타. 매매 지시가 아닌 참고 정보."""
+    c = df["Close"]
+    last = float(c.iloc[-1])
+    a = float(atr(df).iloc[-1])
+    rets = c.pct_change().dropna()
+    vol60 = float(rets.iloc[-60:].std() * np.sqrt(252) * 100)
+    yr = c.iloc[-252:]
+    mdd = float(((yr / yr.cummax()) - 1).min() * 100)
+    cur_dd = float((last / yr.max() - 1) * 100)
+    low20 = float(df["Low"].iloc[-20:].min())
+    stop_atr = last - 2 * a
+    beta = None
+    if index_close is not None and len(index_close) > 60:
+        ir = index_close.pct_change()
+        j = pd.concat([rets, ir], axis=1, join="inner").dropna().iloc[-250:]
+        if len(j) > 60 and j.iloc[:, 1].var() > 0:
+            beta = float(j.iloc[:, 0].cov(j.iloc[:, 1]) / j.iloc[:, 1].var())
+    return {
+        "atr14": _safe(a, 4),
+        "atr_pct": _safe(a / last * 100, 2),
+        "volatility_60d": _safe(vol60, 1),          # 연환산 변동성(%)
+        "mdd_1y": _safe(mdd, 1),                     # 1년 최대낙폭(%)
+        "drawdown_now": _safe(cur_dd, 1),            # 1년 고점 대비 현재(%)
+        "stop_atr": _safe(stop_atr, 4),              # 현재가 - 2×ATR
+        "stop_atr_pct": _safe((stop_atr / last - 1) * 100, 2),
+        "stop_low20": _safe(low20, 4),               # 최근 20일 최저가
+        "stop_low20_pct": _safe((low20 / last - 1) * 100, 2),
+        "beta": _safe(beta, 2),
+    }
+
+
+def risk_level(atr_pct_rank: float | None) -> str | None:
+    """후보 내 ATR% 백분위 → 낮음/보통/높음."""
+    if atr_pct_rank is None or np.isnan(atr_pct_rank):
+        return None
+    return "높음" if atr_pct_rank >= 70 else "낮음" if atr_pct_rank <= 30 else "보통"

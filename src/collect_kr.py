@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 
 import pandas as pd
@@ -18,50 +19,112 @@ NAVER = "https://finance.naver.com/item"
 
 
 # ───────────────────────── 종목 목록 ─────────────────────────
-def universe() -> pd.DataFrame:
-    """columns: code, name, market"""
-    import FinanceDataReader as fdr
+EXCLUDE = "우$|우B$|우C$|\\d우$|스팩|리츠"
 
-    listing = fdr.StockListing("KRX")
-    listing = listing.rename(columns={"Code": "code", "Name": "name", "Market": "market"})
-    names = dict(zip(listing["code"], listing["name"]))
 
+def _naver_market_sum(sosok: int, n: int, mkt: str) -> list[dict]:
+    """네이버 시가총액 순위 페이지 (sosok 0=코스피, 1=코스닥). 페이지당 50종목."""
     rows = []
+    page = 1
+    while len(rows) < n and page <= 10:
+        r = get(f"https://finance.naver.com/sise/sise_market_sum.naver?sosok={sosok}&page={page}")
+        if r is None:
+            break
+        soup = BeautifulSoup(r.content.decode("euc-kr", "replace"), "lxml")
+        links = soup.select("table.type_2 a.tltle")
+        if not links:
+            break
+        for a in links:
+            m = re.search(r"code=(\d{6})", a.get("href", ""))
+            name = a.get_text(strip=True)
+            if m and not re.search(EXCLUDE, name):
+                rows.append({"code": m.group(1), "name": name, "market": mkt})
+        page += 1
+    return rows[:n]
+
+
+def universe() -> pd.DataFrame:
+    """columns: code, name, market. pykrx 지수 구성 → 네이버 시총 상위 → FDR 시총 상위 순으로 시도."""
+    # 1) pykrx: 실제 코스피200·코스닥150 구성종목
     try:
         from pykrx import stock
 
+        rows = []
         for idx, mkt in (("1028", "KOSPI"), ("2203", "KOSDAQ")):
             codes = stock.get_index_portfolio_deposit_file(idx)
-            if not codes:
-                raise RuntimeError("빈 구성종목")
-            rows += [{"code": c, "name": names.get(c, c), "market": mkt} for c in codes]
-        log(f"KR 구성종목(pykrx): {len(rows)}개")
-    except Exception as e:  # KRX 사이트 변경·로그인 요구 등
-        log(f"pykrx 지수 구성종목 실패 → 시가총액 상위로 대체 ({e})")
-        rows = []
-        for mkt, n in (("KOSPI", 200), ("KOSDAQ", 150)):
-            sub = listing[listing["market"] == mkt].sort_values("Marcap", ascending=False)
-            # 우선주·스팩·리츠 제외
-            sub = sub[~sub["name"].str.contains("우$|우B$|스팩|리츠", regex=True)]
-            rows += [{"code": r.code, "name": r.name, "market": mkt} for r in sub.head(n).itertuples()]
+            if not codes or len(codes) < 100:
+                raise RuntimeError(f"구성종목 {len(codes or [])}개")
+            rows += [{"code": c, "name": stock.get_market_ticker_name(c), "market": mkt} for c in codes]
+        log(f"KR 종목 목록: pykrx 지수 구성 {len(rows)}개")
+        return pd.DataFrame(rows).drop_duplicates("code")
+    except Exception as e:
+        log(f"pykrx 실패 ({e!r}) → 네이버 시가총액 상위로 대체")
+
+    # 2) 네이버 시가총액 상위 (코스피 200 + 코스닥 150)
+    rows = _naver_market_sum(0, 200, "KOSPI") + _naver_market_sum(1, 150, "KOSDAQ")
+    if len(rows) >= 200:
+        log(f"KR 종목 목록: 네이버 시총 상위 {len(rows)}개")
+        return pd.DataFrame(rows).drop_duplicates("code")
+    log(f"네이버 시총 목록 부족({len(rows)}개) → FinanceDataReader 로 대체")
+
+    # 3) FinanceDataReader
+    import FinanceDataReader as fdr
+
+    listing = fdr.StockListing("KRX").rename(columns={"Code": "code", "Name": "name", "Market": "market"})
+    rows = []
+    for mkt, n in (("KOSPI", 200), ("KOSDAQ", 150)):
+        sub = listing[listing["market"] == mkt].sort_values("Marcap", ascending=False)
+        sub = sub[~sub["name"].str.contains(EXCLUDE, regex=True)]
+        rows += [{"code": r.code, "name": r.name, "market": mkt} for r in sub.head(n).itertuples()]
+    log(f"KR 종목 목록: FDR 시총 상위 {len(rows)}개")
     return pd.DataFrame(rows).drop_duplicates("code")
 
 
 # ───────────────────────── 가격 ─────────────────────────
-def prices(codes: list[str], lookback_days: int) -> dict[str, pd.DataFrame]:
-    import FinanceDataReader as fdr
+def _naver_chart(symbol: str, count: int) -> pd.DataFrame | None:
+    """네이버 차트 API (종목코드 또는 KOSPI/KOSDAQ). 수정주가 아님에 유의."""
+    r = get(f"https://fchart.stock.naver.com/sise.nhn?symbol={symbol}&timeframe=day&count={count}&requestType=0",
+            sleep=0.05)
+    if r is None:
+        return None
+    items = re.findall(r'data="([^"]+)"', r.content.decode("euc-kr", "replace"))
+    rows = []
+    for it in items:
+        p = it.split("|")
+        if len(p) >= 6:
+            rows.append([pd.Timestamp(p[0]), *map(float, p[1:6])])
+    if not rows:
+        return None
+    return pd.DataFrame(rows, columns=["Date", "Open", "High", "Low", "Close", "Volume"]).set_index("Date")
 
+
+def _price_one(code: str, start: str, count: int) -> pd.DataFrame | None:
+    try:
+        import FinanceDataReader as fdr
+
+        df = fdr.DataReader(code, start)
+        if df is not None and len(df) > 100:
+            return df[["Open", "High", "Low", "Close", "Volume"]].astype(float)
+    except Exception:
+        pass
+    df = _naver_chart(code, count)
+    if df is not None and len(df) > 100:
+        return df
+    return None
+
+
+def prices(codes: list[str], lookback_days: int) -> dict[str, pd.DataFrame]:
     start = (now_kst() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
-    out = {}
+    count = int(lookback_days * 0.7) + 10
+    out, fails = {}, 0
     for i, code in enumerate(codes, 1):
-        try:
-            df = fdr.DataReader(code, start)
-            if len(df):
-                out[code] = df[["Open", "High", "Low", "Close", "Volume"]].astype(float)
-        except Exception as e:
-            log(f"  가격 실패 {code}: {e}")
+        df = _price_one(code, start, count)
+        if df is not None:
+            out[code] = df
+        else:
+            fails += 1
         if i % 50 == 0:
-            log(f"  KR 가격 {i}/{len(codes)}")
+            log(f"  KR 가격 {i}/{len(codes)} (실패 {fails})")
     return out
 
 
@@ -159,4 +222,23 @@ def fundamentals(code: str) -> dict:
             out["roe"] = roe[actual_idx[-1]]
         out["revenue_growth"] = growth(pick("매출액"))
         out["op_income_growth"] = growth(pick("영업이익"))
+    return out
+
+
+# ───────────────────────── 지수 (시장 체제 감지용) ─────────────────────────
+def index_prices(lookback_days: int) -> dict[str, pd.DataFrame | None]:
+    import FinanceDataReader as fdr
+
+    start = (now_kst() - timedelta(days=max(lookback_days, 420))).strftime("%Y-%m-%d")
+    out = {}
+    for name, sym in (("코스피", "KS11"), ("코스닥", "KQ11")):
+        df = None
+        try:
+            df = fdr.DataReader(sym, start)[["Open", "High", "Low", "Close", "Volume"]].astype(float)
+        except Exception as e:
+            log(f"지수(FDR) 실패 {name}: {e!r}")
+        if df is None or len(df) < 210:
+            df = _naver_chart("KOSPI" if sym == "KS11" else "KOSDAQ", 320)
+        out[name] = df
+        log(f"지수 {name}: {0 if df is None else len(df)}일")
     return out
