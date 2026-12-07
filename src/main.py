@@ -124,7 +124,20 @@ def run_market(mkt: str, col, cfg: dict) -> dict:
         cand["score_flow"], _ = sc.flow_scores_kr(cand)
     else:
         cand["score_flow"], _ = sc.flow_scores_us(cand)
-    for k in ("per", "pbr", "roe", "revenue_growth", "op_income_growth"):
+    # ── 실적 성장 (최근 분기 YoY) ──
+    if hasattr(col, "earnings"):
+        boards = {c: uni.loc[c, "market"] for c in cand.index}
+        er = pd.DataFrame.from_dict(col.earnings(list(cand.index), boards), orient="index")
+        if len(er):
+            for k in er.columns:
+                if k in cand:
+                    cand = cand.drop(columns=k)
+            cand = cand.join(er, how="left")
+        log(f"실적 데이터 확보: {len(er)}/{len(cand)}")
+    for k in ("net_income_growth", "op_turnaround", "op_loss", "earnings_period"):
+        if k not in cand:
+            cand[k] = np.nan
+    for k in ("per", "pbr", "roe", "revenue_growth", "op_income_growth", "net_income_growth"):
         cand[k] = pd.to_numeric(cand[k], errors="coerce")
     cand["score_fundamental"] = sc.fundamental_scores(cand).round(1)
     log(f"재무 데이터 확보: {int(cand['per'].notna().sum())}/{len(cand)}")
@@ -174,6 +187,7 @@ def run_market(mkt: str, col, cfg: dict) -> dict:
                 "close", "change_pct", "ret_1m", "ret_3m", "ret_6m", "high52", "from_high52_pct",
                 "rsi14", "vol_ratio", "trading_value_20d", "rs_rank", "vcp", "vcp_contractions",
                 "per", "forward_per", "pbr", "roe", "revenue_growth", "op_income_growth", "div_yield",
+                "net_income_growth", "op_turnaround", "op_loss", "earnings_period", "earnings_source",
                 "market_cap", "target_price", "analyst_rating",
                 "foreign_5d", "foreign_20d", "inst_5d", "inst_20d", "foreign_streak", "inst_streak",
                 "foreign_ratio", "foreign_ratio_chg", "updown_vol_ratio", "obv_slope") if k in r.index},

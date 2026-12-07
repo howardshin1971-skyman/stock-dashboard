@@ -355,3 +355,9 @@ def index_prices(lookback_days: int) -> dict[str, pd.DataFrame | None]:
         out[name] = df
         log(f"지수 {name}: {0 if df is None else len(df)}일")
     return out
+
+
+# ───────────────────────── 실적 성장 ─────────────────────────
+def earnings(codes: list[str], boards: dict[str, str]) -> dict[str, dict]:
+    import earnings as _e
+    return _e.collect(codes, boards)

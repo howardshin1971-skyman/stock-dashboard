@@ -54,6 +54,11 @@ def _v(row, k):
     return None if np.isnan(x) else x
 
 
+def _b(row, k) -> bool:
+    x = row.get(k)
+    return bool(x) if isinstance(x, (bool, np.bool_)) else False
+
+
 def flow_signals_kr(row) -> list[str]:
     out = []
     fs, ist = _v(row, "foreign_streak") or 0, _v(row, "inst_streak") or 0
@@ -81,6 +86,10 @@ def flow_signals_us(row) -> list[str]:
 
 # ───────────────────────── 재무 ─────────────────────────
 def fundamental_scores(c: pd.DataFrame) -> pd.Series:
+    """가치(PER·PBR) + 퀄리티(ROE) + 성장(최근 분기 매출·영업이익 YoY).
+
+    CAN SLIM 의 C(분기 이익 급증)를 반영해 이익 성장 비중을 가장 크게 둔다.
+    """
     per = c["per"].where(c["per"] > 0)       # 적자(음수 PER)는 제외 → 결측
     pbr = c["pbr"].where(c["pbr"] > 0)
     parts = pd.DataFrame({
@@ -90,9 +99,12 @@ def fundamental_scores(c: pd.DataFrame) -> pd.Series:
         "rev": pct_rank(c["revenue_growth"]),
         "op": pct_rank(c["op_income_growth"]),
     })
-    # 적자 기업은 PER 점수 0점
-    parts.loc[c["per"] <= 0, "per"] = 0
-    w = pd.Series({"per": .25, "pbr": .15, "roe": .25, "rev": .15, "op": .20})
+    parts.loc[c["per"] <= 0, "per"] = 0      # 적자 기업은 PER 0점
+    if "op_turnaround" in c:
+        parts.loc[c["op_turnaround"].fillna(False).astype(bool), "op"] = 90  # 흑자 전환은 상위권 대우
+    if "op_loss" in c:
+        parts.loc[c["op_loss"].fillna(False).astype(bool), "op"] = 0  # 최근 분기 영업적자
+    w = pd.Series({"per": .20, "pbr": .10, "roe": .20, "rev": .20, "op": .30})
     avail = parts.notna()
     wsum = (avail * w).sum(axis=1).replace(0, np.nan)
     return (parts.fillna(0) * w).sum(axis=1) / wsum
@@ -101,14 +113,25 @@ def fundamental_scores(c: pd.DataFrame) -> pd.Series:
 def fundamental_signals(row) -> list[str]:
     out = []
     roe, per = _v(row, "roe"), _v(row, "per")
+    period = row.get("earnings_period")
+    period = f" ({period}, YoY)" if isinstance(period, str) else ""
+    g = _v(row, "op_income_growth")
+    rg = _v(row, "revenue_growth")
+    if _b(row, "op_turnaround"):
+        out.append(f"영업이익 흑자 전환{period}")
+    elif g is not None and g >= 25:
+        out.append(f"영업이익 +{g:.0f}%{period}")
+    if rg is not None and rg >= 20:
+        out.append(f"매출 +{rg:.0f}%{period}")
     if roe is not None and roe >= 15:
         out.append(f"고ROE ({roe:.1f}%)")
     if per is not None and 0 < per <= 10:
         out.append(f"저PER ({per:.1f}배)")
-    g = _v(row, "op_income_growth")
-    if g is not None and g >= 30:
-        out.append(f"이익 성장 +{g:.0f}%")
-    if per is not None and per <= 0:
+    if _b(row, "op_loss"):
+        out.append(f"⚠ 영업적자{period.replace(', YoY', '')}")
+    elif g is not None and g <= -30:
+        out.append(f"⚠ 영업이익 {g:.0f}%{period}")
+    elif per is not None and per <= 0:
         out.append("⚠ 적자 (PER 음수)")
     return out
 

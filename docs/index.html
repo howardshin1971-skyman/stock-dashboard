@@ -210,7 +210,7 @@ details.method li { margin: 3px 0; color: var(--text-secondary); }
     <ul>
       <li><b>1단계 · 기술 점수</b> — 이동평균 정배열, 200일선 위, 52주 신고가 근접, VCP(변동성 수축), 거래량 증가, RSI 적정 구간을 규칙으로 점수화(60%) + 3·6개월 상대강도 백분위(40%). 유동성(20일 평균 거래대금) 미달 종목은 제외.</li>
       <li><b>2단계 · 수급 점수</b> — 국내: 외국인·기관 5/20일 순매수 금액(거래대금 대비)과 연속 순매수 일수. 미국: 투자자별 일별 매매 데이터가 공개되지 않아 상승일 거래량 비율·OBV로 대체.</li>
-      <li><b>재무 점수</b> — PER·PBR(낮을수록), ROE·매출/이익 성장률(높을수록)의 후보 내 백분위. 적자 기업은 PER 0점.</li>
+      <li><b>재무 점수</b> — 가치(PER 20%·PBR 10%, 낮을수록) + 퀄리티(ROE 20%) + 성장(최근 분기 매출 20%·영업이익 30%, 전년 동기 대비)의 후보 내 백분위. 영업이익 흑자 전환은 상위권(90점), 최근 분기 영업적자는 0점. 실적은 DART 공시(없으면 yfinance) 기준.</li>
       <li><b>뉴스 점수</b> — 상위 종목의 최근 7일 뉴스 헤드라인을 Claude가 읽고 호재/악재 정도(−1~1)를 0~100으로 환산. 점수 계산은 코드가, 해설만 AI가 담당.</li>
       <li><b>시장 체제</b> — 코스피·코스닥의 200일선 위/아래, 50일선과 200일선 교차, 200일선 기울기, 분석 종목 중 200일선 위 비율을 합산해 상승장·중립·하락장을 판정합니다. 체제에 따라 추천 수가 달라집니다(기본 20·15·8개).</li>
       <li><b>리스크</b> — ATR(14일 평균 변동폭), 60일 연환산 변동성, 1년 최대낙폭, 코스피 대비 베타, 참고 손절선(현재가−2×ATR, 최근 20일 최저가). 변동성 상위 30%는 ‘높음’으로 표시합니다. 매매 지시가 아닌 참고 정보입니다.</li>
@@ -348,12 +348,17 @@ function renderDetail(x) {
       ${met("PER", fmtNum(m.per, 1, "배"))}
       ${met("PBR", fmtNum(m.pbr, 2, "배"))}
       ${met("ROE", fmtNum(m.roe, 1, "%"))}
-      ${met("매출 성장", fmtPct(m.revenue_growth))}
-      ${met("이익 성장", fmtPct(m.op_income_growth))}
+      ${met("매출 성장" + epLabel(m), fmtPct(m.revenue_growth))}
+      ${met("영업이익 성장" + epLabel(m), m.op_turnaround ? '<span class="up">흑자 전환</span>' : m.op_loss ? '<span class="down">영업적자</span>' : fmtPct(m.op_income_growth))}
+      ${met("순이익 성장" + epLabel(m), fmtPct(m.net_income_growth))}
       ${met("거래량 (5일/50일)", fmtNum(m.vol_ratio, 2, "배"))}
       ${flowMetrics.join("")}
     </div></div>${riskHtml(x)}${ai}${news}`;
   drawPrice(x);
+}
+
+function epLabel(m) {
+  return m.earnings_period ? ` <span class="cd">(${esc(m.earnings_period)} YoY)</span>` : "";
 }
 
 function riskHtml(x) {

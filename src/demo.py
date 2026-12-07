@@ -83,6 +83,19 @@ class Collector:
             "div_yield": float(g.uniform(0, 4)),
         }
 
+    def earnings(self, codes, boards):
+        g, out = self.rng, {}
+        for c in codes:
+            op_prev = float(g.normal(100, 60))
+            op_cur = op_prev * (1 + g.normal(0.15, 0.5))
+            rp = float(g.uniform(500, 2000))
+            out[c] = {"revenue_growth": float(g.normal(8, 15)),
+                      "op_income_growth": (op_cur / op_prev - 1) * 100 if op_prev > 0 else None,
+                      "net_income_growth": float(g.normal(10, 40)),
+                      "op_turnaround": bool(op_prev <= 0 < op_cur), "op_loss": bool(op_cur < 0),
+                      "earnings_period": "2026 3Q", "earnings_source": "데모"}
+        return out
+
     def _flows(self, code):
         g = self.rng
         f5 = g.normal(0, 5e9)
