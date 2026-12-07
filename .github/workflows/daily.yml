@@ -31,6 +31,8 @@ jobs:
       - name: Collect and score
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
         run: python src/main.py --market kr
       - name: Commit results
         run: |
