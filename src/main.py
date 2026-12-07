@@ -1,0 +1,228 @@
+"""추천종목 파이프라인 실행.
+
+사용법:
+  python src/main.py              # 국장 + 미장 실제 데이터
+  python src/main.py --market kr  # 국장만
+  python src/main.py --demo       # 인터넷 없이 가짜 데이터로 화면 확인용
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import yaml
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+import indicators as ind  # noqa: E402
+import news_ai  # noqa: E402
+import scoring as sc  # noqa: E402
+from common import log, now_kst  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "docs" / "data"
+
+MARKET_LABEL = {"kr": "국내 (코스피200·코스닥150)", "us": "미국 (S&P500)"}
+
+
+def load_config() -> dict:
+    return yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+
+
+def clean(v):
+    """JSON 저장용: numpy/NaN 정리."""
+    if isinstance(v, dict):
+        return {k: clean(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [clean(x) for x in v]
+    if isinstance(v, (np.floating, float)):
+        return None if (np.isnan(v) or np.isinf(v)) else round(float(v), 4)
+    if isinstance(v, (np.integer,)):
+        return int(v)
+    if isinstance(v, np.bool_):
+        return bool(v)
+    return v
+
+
+def price_series(df: pd.DataFrame, n: int = 130) -> list:
+    c = df["Close"]
+    ma20, ma60 = c.rolling(20).mean(), c.rolling(60).mean()
+    tail = df.iloc[-n:]
+    return [[d.strftime("%Y-%m-%d"), round(float(c[d]), 4),
+             None if np.isnan(ma20[d]) else round(float(ma20[d]), 4),
+             None if np.isnan(ma60[d]) else round(float(ma60[d]), 4),
+             int(tail["Volume"][d])] for d in tail.index]
+
+
+def run_market(mkt: str, col, cfg: dict) -> dict:
+    log(f"===== {MARKET_LABEL[mkt]} 시작 =====")
+    uni = col.universe().set_index("code")
+    px = col.prices(list(uni.index), cfg["lookback_days"])
+    log(f"가격 확보: {len(px)}/{len(uni)}")
+
+    # ── 1단계: 전 종목 기술적 분석 + 유동성 필터 ──
+    rows = []
+    min_tv = cfg["min_trading_value"][mkt]
+    for code, df in px.items():
+        m = ind.technical_metrics(df)
+        if m is None or (m["trading_value_20d"] or 0) < min_tv:
+            continue
+        m["code"] = code
+        m["tech_raw"] = ind.technical_raw_score(m)
+        rows.append(m)
+    allc = pd.DataFrame(rows).set_index("code")
+    # 상대강도(RS): 3·6개월 수익률의 시장 내 백분위
+    rs = sc.pct_rank(allc["ret_3m"].fillna(0) * .5 + allc["ret_6m"].fillna(0) * .5)
+    allc["rs_rank"] = rs.round(0)
+    allc["score_technical"] = (allc["tech_raw"] * .6 + rs * .4).round(1)
+    log(f"유동성 통과: {len(allc)}개")
+
+    cand = allc.sort_values("score_technical", ascending=False).head(cfg["candidates_per_market"]).copy()
+
+    # ── 2단계: 후보 종목 재무·수급 ──
+    funda, flow = {}, {}
+    for i, code in enumerate(cand.index, 1):
+        funda[code] = col.fundamentals(code)
+        if hasattr(col, "flows"):
+            flow[code] = col.flows(code) or {}
+        if i % 20 == 0:
+            log(f"  상세 분석 {i}/{len(cand)}")
+    fdf = pd.DataFrame.from_dict(funda, orient="index")
+    for k in ("per", "pbr", "roe", "revenue_growth", "op_income_growth"):
+        if k not in fdf:
+            fdf[k] = np.nan
+    cand = cand.join(fdf, how="left")
+    if flow:
+        fl = pd.DataFrame.from_dict(flow, orient="index")
+        cand = cand.join(fl, how="left")
+        cand["score_flow"], _ = sc.flow_scores_kr(cand)
+    else:
+        cand["score_flow"], _ = sc.flow_scores_us(cand)
+    for k in ("per", "pbr", "roe", "revenue_growth", "op_income_growth"):
+        cand[k] = pd.to_numeric(cand[k], errors="coerce")
+    cand["score_fundamental"] = sc.fundamental_scores(cand).round(1)
+    cand["score_flow"] = cand["score_flow"].round(1)
+    cand["score_news"] = np.nan
+    cand["score_total"] = sc.total_scores(cand, cfg["weights"])
+
+    # ── 3단계: 상위 종목 뉴스 + AI ──
+    top_ai = cand.sort_values("score_total", ascending=False).head(cfg["ai_summary_top"])
+    news, payload = {}, []
+    for code in top_ai.index:
+        r = cand.loc[code]
+        name = uni.loc[code, "name"]
+        if hasattr(col, "headlines"):
+            news[code] = col.headlines(code, name)
+        elif mkt == "kr":
+            news[code] = news_ai.headlines(name, "ko", cfg["ai"]["max_headlines"])
+        else:
+            news[code] = news_ai.headlines(f'"{name}" stock', "en", cfg["ai"]["max_headlines"])
+        sig = signals_for(mkt, r)
+        payload.append({
+            "code": code, "name": name, "market": MARKET_LABEL[mkt],
+            "metrics": clean({k: r.get(k) for k in (
+                "close", "change_pct", "ret_1m", "ret_3m", "ret_6m", "from_high52_pct",
+                "rsi14", "per", "pbr", "roe", "revenue_growth", "op_income_growth",
+                "foreign_5d", "inst_5d", "score_technical", "score_flow", "score_fundamental")}),
+            "signals": sig, "news": news[code],
+        })
+    ai = col.analyze(payload) if hasattr(col, "analyze") else news_ai.analyze(payload, cfg["ai"]["model"])
+    for code, res in ai.items():
+        cand.loc[code, "score_news"] = round((res["sentiment"] + 1) * 50, 1)
+    cand["score_total"] = sc.total_scores(cand, cfg["weights"])
+
+    # ── 결과 정리 ──
+    final = cand.sort_values("score_total", ascending=False)
+    stocks = []
+    for rank, (code, r) in enumerate(final.iterrows(), 1):
+        meta = uni.loc[code]
+        sector = r.get("sector") if isinstance(r.get("sector"), str) else meta.get("sector")
+        stocks.append(clean({
+            "rank": rank, "code": code, "name": meta["name"], "board": meta["market"],
+            "sector": sector if isinstance(sector, str) else None,
+            "recommended": rank <= cfg["top_n"],
+            "scores": {k: r.get(f"score_{k}") for k in ("total", "technical", "flow", "fundamental", "news")},
+            "signals": signals_for(mkt, r),
+            "metrics": {k: r.get(k) for k in (
+                "close", "change_pct", "ret_1m", "ret_3m", "ret_6m", "high52", "from_high52_pct",
+                "rsi14", "vol_ratio", "trading_value_20d", "rs_rank", "vcp", "vcp_contractions",
+                "per", "forward_per", "pbr", "roe", "revenue_growth", "op_income_growth", "div_yield",
+                "market_cap", "target_price", "analyst_rating",
+                "foreign_5d", "foreign_20d", "inst_5d", "inst_20d", "foreign_streak", "inst_streak",
+                "foreign_ratio", "foreign_ratio_chg", "updown_vol_ratio", "obv_slope") if k in r.index},
+            "ai": ai.get(code),
+            "news": news.get(code, [])[:5],
+            "prices": price_series(px[code]),
+        }))
+    log(f"===== {MARKET_LABEL[mkt]} 완료: 후보 {len(stocks)}개 / 추천 {cfg['top_n']}개 =====")
+    return {
+        "market": mkt, "label": MARKET_LABEL[mkt],
+        "updated_at": now_kst().isoformat(timespec="minutes"),
+        "universe_size": len(uni), "analyzed": len(allc),
+        "ai_enabled": bool(ai), "weights": cfg["weights"],
+        "stocks": stocks,
+    }
+
+
+def signals_for(mkt: str, r) -> list[str]:
+    r = {k: (None if isinstance(v, float) and np.isnan(v) else v) for k, v in dict(r).items()}
+    s = ind.technical_signals(r)
+    s += sc.flow_signals_kr(r) if mkt == "kr" else sc.flow_signals_us(r)
+    s += sc.fundamental_signals(r)
+    return s
+
+
+def update_history(mkt: str, result: dict):
+    """날짜별 추천 종목 기록 → '연속 추천 일수' 계산용."""
+    path = OUT / "history.json"
+    hist = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    day = result["updated_at"][:10]
+    picks = [s["code"] for s in result["stocks"] if s["recommended"]]
+    hist.setdefault(mkt, {})[day] = picks
+    hist[mkt] = dict(sorted(hist[mkt].items())[-60:])  # 최근 60일만 보관
+    days = sorted(hist[mkt])
+    for s in result["stocks"]:
+        k = 0
+        for d in reversed(days):
+            if s["code"] in hist[mkt][d]:
+                k += 1
+            else:
+                break
+        s["streak"] = k
+    path.write_text(json.dumps(hist, ensure_ascii=False), encoding="utf-8")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--market", choices=["kr", "us", "all"], default="all")
+    ap.add_argument("--demo", action="store_true", help="가짜 데이터로 실행 (인터넷 불필요)")
+    args = ap.parse_args()
+    cfg = load_config()
+    OUT.mkdir(parents=True, exist_ok=True)
+
+    markets = ["kr", "us"] if args.market == "all" else [args.market]
+    for mkt in markets:
+        if args.demo:
+            import demo
+            col = demo.Collector(mkt)
+        elif mkt == "kr":
+            import collect_kr as col
+        else:
+            import collect_us as col
+        try:
+            result = run_market(mkt, col, cfg)
+        except Exception as e:
+            log(f"!!! {mkt} 실패: {e!r} — 기존 데이터 유지")
+            continue
+        result["demo"] = args.demo
+        update_history(mkt, result)
+        (OUT / f"{mkt}.json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        log(f"저장: docs/data/{mkt}.json")
+
+
+if __name__ == "__main__":
+    main()
