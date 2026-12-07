@@ -1,5 +1,5 @@
 yaml
-name: 추천종목 업데이트
+name: Stock Recommendations
 
 on:
   schedule:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       market:
-        description: "실행할 시장 (kr / us / all)"
+        description: "kr / us / all"
         default: "all"
 
 permissions:
@@ -34,7 +34,7 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install -r requirements.txt
-      - name: 시장 결정
+      - name: Pick market
         id: mkt
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -44,11 +44,11 @@ jobs:
           else
             echo "market=us" >> $GITHUB_OUTPUT
           fi
-      - name: 데이터 수집·점수화
+      - name: Collect and score
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: python src/main.py --market ${{ steps.mkt.outputs.market }}
-      - name: 결과 커밋
+      - name: Commit results
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
