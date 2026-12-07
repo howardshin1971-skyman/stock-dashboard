@@ -44,25 +44,37 @@ def flow_scores_us(c: pd.DataFrame) -> tuple[pd.Series, dict]:
     return parts["ud"].fillna(50) * .5 + parts["obv"].fillna(50) * .5, {}
 
 
+def _v(row, k):
+    """None/NaN → None, 그 외 float."""
+    x = row.get(k)
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return None
+    return None if np.isnan(x) else x
+
+
 def flow_signals_kr(row) -> list[str]:
     out = []
-    if row.get("foreign_streak", 0) >= 3:
-        out.append(f"외국인 {int(row['foreign_streak'])}일 연속 순매수")
-    if row.get("inst_streak", 0) >= 3:
-        out.append(f"기관 {int(row['inst_streak'])}일 연속 순매수")
-    f5, i5 = row.get("foreign_5d"), row.get("inst_5d")
+    fs, ist = _v(row, "foreign_streak") or 0, _v(row, "inst_streak") or 0
+    if fs >= 3:
+        out.append(f"외국인 {int(fs)}일 연속 순매수")
+    if ist >= 3:
+        out.append(f"기관 {int(ist)}일 연속 순매수")
+    f5, i5 = _v(row, "foreign_5d"), _v(row, "inst_5d")
     if f5 and i5 and f5 > 0 and i5 > 0:
         out.append("외국인·기관 5일 동반 순매수")
-    if (row.get("foreign_ratio_chg") or 0) >= 0.5:
-        out.append(f"외국인 지분율 +{row['foreign_ratio_chg']:.2f}%p (20일)")
+    chg = _v(row, "foreign_ratio_chg")
+    if chg is not None and chg >= 0.5:
+        out.append(f"외국인 지분율 +{chg:.2f}%p (20일)")
     return out
 
 
 def flow_signals_us(row) -> list[str]:
     out = []
-    if (row.get("updown_vol_ratio") or 0) >= 1.5:
+    if (_v(row, "updown_vol_ratio") or 0) >= 1.5:
         out.append(f"상승일 거래량 우위 ({row['updown_vol_ratio']:.1f}배)")
-    if (row.get("obv_slope") or 0) >= 0.3:
+    if (_v(row, "obv_slope") or 0) >= 0.3:
         out.append("OBV 상승 (매집 흔적)")
     return out
 
@@ -88,12 +100,12 @@ def fundamental_scores(c: pd.DataFrame) -> pd.Series:
 
 def fundamental_signals(row) -> list[str]:
     out = []
-    roe, per = row.get("roe"), row.get("per")
+    roe, per = _v(row, "roe"), _v(row, "per")
     if roe is not None and roe >= 15:
         out.append(f"고ROE ({roe:.1f}%)")
     if per is not None and 0 < per <= 10:
         out.append(f"저PER ({per:.1f}배)")
-    g = row.get("op_income_growth")
+    g = _v(row, "op_income_growth")
     if g is not None and g >= 30:
         out.append(f"이익 성장 +{g:.0f}%")
     if per is not None and per <= 0:

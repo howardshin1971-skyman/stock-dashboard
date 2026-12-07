@@ -113,15 +113,21 @@ def run_market(mkt: str, col, cfg: dict) -> dict:
         if k not in fdf:
             fdf[k] = np.nan
     cand = cand.join(fdf, how="left")
-    if flow:
-        fl = pd.DataFrame.from_dict(flow, orient="index")
-        cand = cand.join(fl, how="left")
+    if hasattr(col, "flows"):
+        fl = pd.DataFrame.from_dict({k: v for k, v in flow.items() if v}, orient="index")
+        for k in ("foreign_5d", "foreign_20d", "inst_5d", "inst_20d", "foreign_streak",
+                  "inst_streak", "foreign_ratio", "foreign_ratio_chg"):
+            if k not in fl:
+                fl[k] = np.nan
+        cand = cand.join(fl.apply(pd.to_numeric, errors="coerce"), how="left")
+        log(f"수급 데이터 확보: {int(cand['foreign_5d'].notna().sum())}/{len(cand)}")
         cand["score_flow"], _ = sc.flow_scores_kr(cand)
     else:
         cand["score_flow"], _ = sc.flow_scores_us(cand)
     for k in ("per", "pbr", "roe", "revenue_growth", "op_income_growth"):
         cand[k] = pd.to_numeric(cand[k], errors="coerce")
     cand["score_fundamental"] = sc.fundamental_scores(cand).round(1)
+    log(f"재무 데이터 확보: {int(cand['per'].notna().sum())}/{len(cand)}")
     cand["score_flow"] = cand["score_flow"].round(1)
     cand["score_news"] = np.nan
     cand["score_total"] = sc.total_scores(cand, cfg["weights"])

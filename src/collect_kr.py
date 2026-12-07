@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import os
 import re
 from datetime import timedelta
 
@@ -98,18 +99,26 @@ def _naver_chart(symbol: str, count: int) -> pd.DataFrame | None:
     return pd.DataFrame(rows, columns=["Date", "Open", "High", "Low", "Close", "Volume"]).set_index("Date")
 
 
+def _clean(df: pd.DataFrame) -> pd.DataFrame:
+    """거래정지일 등 0 으로 채워진 행 제거."""
+    df = df[df["Close"] > 0].copy()
+    for c in ("Open", "High", "Low"):
+        df.loc[df[c] <= 0, c] = df["Close"]
+    return df
+
+
 def _price_one(code: str, start: str, count: int) -> pd.DataFrame | None:
     try:
         import FinanceDataReader as fdr
 
         df = fdr.DataReader(code, start)
         if df is not None and len(df) > 100:
-            return df[["Open", "High", "Low", "Close", "Volume"]].astype(float)
+            return _clean(df[["Open", "High", "Low", "Close", "Volume"]].astype(float))
     except Exception:
         pass
     df = _naver_chart(code, count)
     if df is not None and len(df) > 100:
-        return df
+        return _clean(df)
     return None
 
 
@@ -129,11 +138,11 @@ def prices(codes: list[str], lookback_days: int) -> dict[str, pd.DataFrame]:
 
 
 # ───────────────────────── 수급 ─────────────────────────
-def flows(code: str, days: int = 20) -> dict | None:
+def _naver_flows(code: str, days: int = 20) -> dict | None:
     """네이버 외국인·기관 순매매 (최근 days 거래일)."""
     rows = []
     for page in (1, 2):
-        r = get(f"{NAVER}/frgn.naver?code={code}&page={page}")
+        r = get(f"{NAVER}/frgn.naver?code={code}&page={page}", retries=1)
         if r is None:
             break
         soup = BeautifulSoup(r.content.decode("euc-kr", "replace"), "lxml")
@@ -176,9 +185,9 @@ def flows(code: str, days: int = 20) -> dict | None:
 
 
 # ───────────────────────── 재무 ─────────────────────────
-def fundamentals(code: str) -> dict:
+def _naver_fundamentals(code: str) -> dict:
     out = {}
-    r = get(f"{NAVER}/main.naver?code={code}")
+    r = get(f"{NAVER}/main.naver?code={code}", retries=1)
     if r is None:
         return out
     soup = BeautifulSoup(r.content.decode("euc-kr", "replace"), "lxml")
@@ -223,6 +232,110 @@ def fundamentals(code: str) -> dict:
         out["revenue_growth"] = growth(pick("매출액"))
         out["op_income_growth"] = growth(pick("영업이익"))
     return out
+
+
+# ───────────────────────── KRX(pykrx) 대체 경로 ─────────────────────────
+# KRX 정보데이터시스템은 로그인이 필요하다. GitHub Secrets 에 KRX_ID / KRX_PW 를 넣으면 사용된다.
+_state = {"naver_fail": 0, "krx_funda": None, "krx_date": None}
+NAVER_GIVE_UP = 5  # 네이버가 연속 5번 실패하면 이후엔 건너뜀 (해외 IP 차단 등)
+
+
+def _krx_ready() -> bool:
+    return bool(os.environ.get("KRX_ID") and os.environ.get("KRX_PW"))
+
+
+def _krx_date() -> str:
+    if _state["krx_date"] is None:
+        from pykrx import stock
+        try:
+            _state["krx_date"] = stock.get_nearest_business_day_in_a_week()
+        except Exception:
+            _state["krx_date"] = now_kst().strftime("%Y%m%d")
+    return _state["krx_date"]
+
+
+def _krx_flows(code: str, days: int = 20) -> dict | None:
+    from pykrx import stock
+
+    end = _krx_date()
+    start = (pd.Timestamp(end) - pd.Timedelta(days=days * 2)).strftime("%Y%m%d")
+    df = stock.get_market_trading_value_by_date(start, end, code)
+    if df is None or df.empty or "외국인합계" not in df:
+        return None
+    df = df.sort_index(ascending=False).head(days)  # 최신 → 과거
+
+    def streak(col):
+        k = 0
+        for x in df[col]:
+            if x > 0:
+                k += 1
+            else:
+                break
+        return k
+
+    return {
+        "foreign_5d": float(df["외국인합계"].head(5).sum()), "foreign_20d": float(df["외국인합계"].sum()),
+        "inst_5d": float(df["기관합계"].head(5).sum()), "inst_20d": float(df["기관합계"].sum()),
+        "foreign_streak": streak("외국인합계"), "inst_streak": streak("기관합계"),
+        "foreign_ratio": None, "foreign_ratio_chg": None,
+    }
+
+
+def _krx_fundamentals(code: str) -> dict:
+    if _state["krx_funda"] is None:
+        from pykrx import stock
+        try:
+            _state["krx_funda"] = stock.get_market_fundamental(_krx_date(), market="ALL")
+        except Exception as e:
+            log(f"KRX 재무 조회 실패: {e!r}")
+            _state["krx_funda"] = pd.DataFrame()
+    t = _state["krx_funda"]
+    if t is None or t.empty or code not in t.index:
+        return {}
+    r = t.loc[code]
+    eps, bps = float(r.get("EPS", 0) or 0), float(r.get("BPS", 0) or 0)
+    return {
+        "per": float(r["PER"]) if r.get("PER") else None,
+        "pbr": float(r["PBR"]) if r.get("PBR") else None,
+        "div_yield": float(r["DIV"]) if r.get("DIV") is not None else None,
+        "roe": eps / bps * 100 if bps > 0 else None,
+    }
+
+
+def _naver_try(fn, code):
+    if _state["naver_fail"] >= NAVER_GIVE_UP:
+        return None
+    try:
+        res = fn(code)
+    except Exception:
+        res = None
+    if res:
+        _state["naver_fail"] = 0
+    else:
+        _state["naver_fail"] += 1
+        if _state["naver_fail"] == NAVER_GIVE_UP:
+            log("네이버 금융 응답 없음 → 이후 네이버 조회 생략" + (" (KRX 로 대체)" if _krx_ready() else ""))
+    return res
+
+
+def flows(code: str) -> dict | None:
+    """수급: 네이버 → KRX(pykrx, 로그인 필요) 순."""
+    res = _naver_try(_naver_flows, code)
+    if not res and _krx_ready():
+        try:
+            res = _krx_flows(code)
+        except Exception as e:
+            log(f"  KRX 수급 실패 {code}: {e!r}")
+    return res
+
+
+def fundamentals(code: str) -> dict:
+    """재무: 네이버 → KRX(pykrx, 로그인 필요) 순. 둘 다 없으면 빈 dict."""
+    res = _naver_try(_naver_fundamentals, code)
+    if not res or res.get("per") is None:
+        krx = _krx_fundamentals(code) if _krx_ready() else {}
+        res = {**krx, **{k: v for k, v in (res or {}).items() if v is not None}}
+    return res or {}
 
 
 # ───────────────────────── 지수 (시장 체제 감지용) ─────────────────────────
