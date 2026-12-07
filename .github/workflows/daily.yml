@@ -3,12 +3,7 @@ name: Stock Recommendations
 on:
   schedule:
     - cron: "40 7 * * 1-5"
-    - cron: "10 22 * * 1-5"
   workflow_dispatch:
-    inputs:
-      market:
-        description: "kr / us / all"
-        default: "all"
 
 permissions:
   contents: write
@@ -33,26 +28,17 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Pick market
-        id: mkt
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "market=${{ github.event.inputs.market }}" >> $GITHUB_OUTPUT
-          elif [ "${{ github.event.schedule }}" = "40 7 * * 1-5" ]; then
-            echo "market=kr" >> $GITHUB_OUTPUT
-          else
-            echo "market=us" >> $GITHUB_OUTPUT
-          fi
       - name: Collect and score
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: python src/main.py --market ${{ steps.mkt.outputs.market }}
+        run: python src/main.py --market kr
       - name: Commit results
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add docs/data
-          git diff --cached --quiet || git commit -m "data: ${{ steps.mkt.outputs.market }} $(TZ=Asia/Seoul date +'%Y-%m-%d %H:%M')"
+          git diff --cached --quiet || git commit -m "data: kr $(TZ=Asia/Seoul date +'%Y-%m-%d %H:%M')"
+          git pull --rebase
           git push
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
