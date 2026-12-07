@@ -1,0 +1,63 @@
+yaml
+name: 추천종목 업데이트
+
+on:
+  schedule:
+    - cron: "40 7 * * 1-5"
+    - cron: "10 22 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      market:
+        description: "실행할 시장 (kr / us / all)"
+        default: "all"
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 시장 결정
+        id: mkt
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "market=${{ github.event.inputs.market }}" >> $GITHUB_OUTPUT
+          elif [ "${{ github.event.schedule }}" = "40 7 * * 1-5" ]; then
+            echo "market=kr" >> $GITHUB_OUTPUT
+          else
+            echo "market=us" >> $GITHUB_OUTPUT
+          fi
+      - name: 데이터 수집·점수화
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: python src/main.py --market ${{ steps.mkt.outputs.market }}
+      - name: 결과 커밋
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add docs/data
+          git diff --cached --quiet || git commit -m "data: ${{ steps.mkt.outputs.market }} $(TZ=Asia/Seoul date +'%Y-%m-%d %H:%M')"
+          git push
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+      - uses: actions/deploy-pages@v4
+        id: deploy
