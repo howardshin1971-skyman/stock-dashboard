@@ -75,7 +75,7 @@ def analyze(stocks: list[dict], model: str) -> dict[str, dict]:
     if client is None:
         log("ANTHROPIC_API_KEY 없음 → AI 뉴스 요약 생략")
         return {}
-    out = {}
+    out, fails = {}, 0
     for s in stocks:
         news_txt = "\n".join(f"- {n['title']}" for n in s["news"]) or "(최근 뉴스 없음)"
         prompt = PROMPT.format(
@@ -85,16 +85,25 @@ def analyze(stocks: list[dict], model: str) -> dict[str, dict]:
         )
         try:
             msg = client.messages.create(
-                model=model, max_tokens=600,
+                model=model, max_tokens=2000,
                 messages=[{"role": "user", "content": prompt}],
             )
-            text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+            text = "".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text")
             m = re.search(r"\{.*\}", text, re.S)
-            res = json.loads(m.group(0)) if m else {}
-            sent = float(res.get("sentiment", 0))
+            res = json.loads(m.group(0)) if m else None
+            if not res or not res.get("summary"):
+                fails += 1
+                if fails <= 3:  # 원인 파악용으로 처음 몇 건만 로그
+                    kinds = [getattr(b, "type", "?") for b in msg.content]
+                    log(f"  AI 응답 해석 실패 {s['code']}: stop={msg.stop_reason}, blocks={kinds}, "
+                        f"text={text[:150]!r}")
+                continue
+            sent = float(res.get("sentiment", 0) or 0)
             res["sentiment"] = max(-1.0, min(1.0, sent))
             out[s["code"]] = res
         except Exception as e:
-            log(f"  AI 분석 실패 {s['code']}: {e}")
+            fails += 1
+            if fails <= 3:
+                log(f"  AI 분석 실패 {s['code']}: {e!r}")
     log(f"AI 요약 완료: {len(out)}/{len(stocks)}")
     return out

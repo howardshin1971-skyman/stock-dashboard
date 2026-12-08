@@ -338,7 +338,7 @@ function renderDetail(x) {
     met("목표주가(평균)", isNum(m.target_price) ? "$" + m.target_price.toFixed(2) : "–"),
     met("애널리스트", esc(m.analyst_rating || "–")),
   ];
-  const ai = x.ai ? `<div class="sec"><h3>AI 뉴스 요약</h3><div class="ai">${esc(x.ai.summary)}
+  const ai = x.ai && x.ai.summary ? `<div class="sec"><h3>AI 뉴스 요약</h3><div class="ai">${esc(x.ai.summary)}
       ${(x.ai.positives || []).length ? `<ul>${x.ai.positives.map((p) => `<li>👍 ${esc(p)}</li>`).join("")}${(x.ai.risks || []).map((p) => `<li>⚠ ${esc(p)}</li>`).join("")}</ul>` : ""}</div></div>` : "";
   const news = (x.news || []).length ? `<div class="sec news"><h3>최근 뉴스</h3>${x.news.map((n) => {
       const safe = /^https?:\/\//.test(n.link || "") ? n.link : "#";
