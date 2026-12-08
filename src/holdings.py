@@ -45,7 +45,8 @@ def parse(text: str | None) -> list[dict]:
 
 
 def check(holdings: list[dict], px: dict[str, pd.DataFrame], names: dict[str, str],
-          disc: dict[str, dict], rec_codes: set[str], fetch=None) -> list[dict]:
+          disc: dict[str, dict], rec_codes: set[str], fetch=None,
+          ranks: dict[str, int] | None = None, exit_rank: int | None = None) -> list[dict]:
     """종목별 손익·손절선·경고 목록."""
     need = [h["code"] for h in holdings if h["code"] not in px]
     if need and fetch:
@@ -96,6 +97,14 @@ def check(holdings: list[dict], px: dict[str, pd.DataFrame], names: dict[str, st
                 r["alerts"].append(sig.replace("추천 제외: ", ""))
         if h["code"] in rec_codes:
             r["alerts"].append("🟢 오늘도 추천 목록")
+        elif ranks is not None and exit_rank:
+            rk = ranks.get(h["code"])
+            if rk is not None and rk <= exit_rank:
+                r["alerts"].append(f"🟡 추천 밖이지만 {rk}위 — 버퍼 구간({exit_rank}위 이내), 보유 유지")
+            elif rk is not None:
+                r["alerts"].append(f"🔴 청산 신호: {exit_rank}위 밖 ({rk}위)")
+            else:
+                r["alerts"].append("🔴 청산 신호: 상세 분석 후보 밖으로 밀림")
         out.append(r)
     return out
 
