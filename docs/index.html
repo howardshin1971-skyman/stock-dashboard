@@ -126,6 +126,12 @@ td .chip { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 .chip { font-size: 11.5px; padding: 1px 7px; border-radius: 999px; background: var(--chip); color: var(--chip-text); white-space: nowrap; }
 .chip.warn { background: var(--warn-bg); color: var(--warn-text); }
 .streak { font-size: 11px; color: var(--text-secondary); }
+.act { font-size: 11px; padding: 0 6px; border-radius: 999px; margin-left: 4px; font-weight: 600; }
+.act-buy { background: var(--good-bg); color: var(--good-text); }
+.act-new { background: var(--chip); color: var(--chip-text); }
+.act-hold { background: var(--warn-bg); color: var(--warn-text); }
+.act-exit { background: var(--bad-bg); color: var(--bad-text); }
+.drops { font-size: 13px; color: var(--text-secondary); margin: -4px 0 12px; }
 .tbl-scroll { max-height: 78vh; overflow: auto; }
 
 .detail { padding: 16px; position: sticky; top: 12px; }
@@ -185,6 +191,7 @@ details.method li { margin: 3px 0; color: var(--text-secondary); }
 
   <section class="regime" id="regime"></section>
   <section class="kpis" id="kpis"></section>
+  <div class="drops" id="drops"></div>
 
   <div class="filters">
     <div class="seg" id="scope">
@@ -230,6 +237,7 @@ details.method li { margin: 3px 0; color: var(--text-secondary); }
       <li><b>시장 체제</b> — 국내는 코스피·코스닥, 미국은 S&P500·나스닥의 200일선 위/아래, 50일선과 200일선 교차, 200일선 기울기, 분석 종목 중 200일선 위 비율을 합산해 상승장·중립·하락장을 판정합니다. 체제에 따라 추천 수가 달라집니다(기본 20·15·8개).</li>
       <li><b>리스크</b> — ATR(14일 평균 변동폭), 60일 연환산 변동성, 1년 최대낙폭, 지수 대비 베타, 참고 손절선(현재가−2×ATR, 최근 20일 최저가). 변동성 상위 30%는 ‘높음’으로 표시합니다. 매매 지시가 아닌 참고 정보입니다.</li>
       <li><b>공시 필터 (국내)</b> — 최근 30일 DART 공시를 확인해 횡령·배임·관리종목·상장적격성·감사의견 관련 종목은 추천에서 제외(⛔), 유상증자·CB/BW/EB 발행·감자·최대주주 변경·투자경고 등은 감점(⚠), 공급계약·자사주 취득/소각·무상증자는 가점(📢)합니다.</li>
+      <li><b>매매 규칙</b> — 순위가 하루 만에 크게 바뀌는 것을 막기 위해 두 가지 규칙을 씁니다. ① <b>연속 추천</b>: 2일 연속 추천된 종목만 '매수 가능', 첫날은 '신규·내일 확인'. ② <b>버퍼 구간</b>: 추천 수의 2배 순위(하락장 8개 → 16위)까지는 '보유 유지', 그 밖으로 밀리거나 상세 분석 후보에서 빠지면 '청산 신호'. 설정은 <code>config.yaml</code> 의 <code>trade_rules</code>.</li>
       <li><b>추천 성과</b> — 매일 추천 종목과 종가를 기록해 5·20거래일 뒤 수익률을 같은 기간 지수(국내 코스피, 미국 S&P500)와 비교합니다. 수수료·세금은 반영하지 않은 단순 종가 기준입니다.</li>
       <li><b>종합 점수</b> — 가중합 <span id="weights"></span>. 값이 없는 요소는 가중치에서 빠집니다.</li>
     </ul>
@@ -268,6 +276,15 @@ async function load(mkt) {
   return state.data[mkt];
 }
 
+const ACT = { buy: ["매수 가능", "act-buy"], new: ["신규·내일 확인", "act-new"], hold: ["버퍼·보유 유지", "act-hold"], exit: ["청산 구간", "act-exit"] };
+function actBadge(x, d) {
+  const a = ACT[x.action];
+  if (!a) return "";
+  // 청산 표시는 전날 추천이었다가 밀려난 종목에만 (나머지 하위 후보는 표시 안 함)
+  if (x.action === "exit" && !(d.dropped || []).some((z) => z.code === x.code)) return "";
+  return `<span class="act ${a[1]}">${a[0]}</span>`;
+}
+
 function visible(d) {
   let s = d.stocks.slice();
   if (state.scope === "rec") s = s.filter((x) => x.recommended);
@@ -299,9 +316,13 @@ async function render() {
     ["분석 대상", d.universe_size, "종목"],
     ["유동성 통과 → 상세 분석", `${d.analyzed} → ${d.stocks.length}`, "종목"],
     ["추천 종목", rec.length, `평균 ${avg.toFixed(1)}점${d.regime ? " · " + d.regime.label : ""}`],
+    ...(d.rules ? [["매수 가능", rec.filter((x) => x.action === "buy").length, `${d.rules.entry_streak_min}일 연속 추천 · 청산 ${d.rules.exit_rank}위 밖`]] : []),
     ["AI 뉴스 요약", d.ai_enabled ? "사용" : "꺼짐", d.ai_enabled ? "상위 종목" : "API 키 필요"],
   ].map(([l, v, s]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v} <small>${s}</small></div></div>`).join("");
 
+  $("#drops").innerHTML = d.dropped && d.dropped.length
+    ? `<span class="act act-exit">청산 신호</span> 전날 추천에서 밀려난 종목: ` + d.dropped.map((z) => `<b>${esc(z.name)}</b> (${esc(z.reason)})`).join(", ")
+    : "";
   const secs = [...new Set(d.stocks.map((x) => x.sector).filter(Boolean))].sort();
   $("#sector").innerHTML = `<option value="">전체 섹터</option>` + secs.map((s) => `<option ${s === state.sector ? "selected" : ""}>${esc(s)}</option>`).join("");
 
@@ -312,7 +333,7 @@ async function render() {
     const parts = ["technical", "flow", "fundamental", "news"].map((k) => isNum(sc[k]) ? Math.round(sc[k]) : "–").join(" · ");
     return `<tr class="row ${x.code === state.sel ? "sel" : ""}" data-code="${esc(x.code)}" tabindex="0">
       <td class="rank">${x.rank}</td>
-      <td><div class="nm">${esc(x.name)}${x.excluded ? '<span class="xbadge">⛔ 제외</span>' : ""}</div><div class="cd">${esc(x.code)} · ${esc(x.board)}${x.streak > 1 ? ` · <span class="streak">${x.streak}일 연속</span>` : ""}</div></td>
+      <td><div class="nm">${esc(x.name)}${x.excluded ? '<span class="xbadge">⛔ 제외</span>' : ""}${actBadge(x, d)}</div><div class="cd">${esc(x.code)} · ${esc(x.board)}${x.streak > 1 ? ` · <span class="streak">${x.streak}일 연속</span>` : ""}</div></td>
       <td class="num">${fmtPrice(m.close, state.mkt)}</td>
       <td class="num ${cls(m.change_pct)}">${fmtPct(m.change_pct, 2)}</td>
       <td style="white-space:nowrap" title="기술·수급·재무·뉴스: ${parts}"><span class="bar"><i style="width:${sc.total || 0}%"></i></span><b>${fmtNum(sc.total, 1)}</b></td>
