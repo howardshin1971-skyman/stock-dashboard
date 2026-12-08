@@ -52,3 +52,8 @@ dashboard_url: https://howardshin1971-skyman.github.io/stock-dashboard/
 
 # 텔레그램 메시지에 넣을 추천 종목 수 (최대)
 telegram_top: 10
+
+# 매매 규칙 (하루 순위 변동에 휘둘리지 않기 위한 장치)
+trade_rules:
+  entry_streak_min: 2       # ② 연속 N일 추천된 종목만 '매수 가능' (첫날은 '신규 · 내일 확인')
+  exit_rank_multiplier: 2   # ① 추천 수 × N 순위 밖으로 밀려야 '청산 신호' (하락장 8개 → 16위, 중립 15개 → 30위)
