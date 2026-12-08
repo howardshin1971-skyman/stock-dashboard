@@ -256,6 +256,51 @@ def update_history(mkt: str, result: dict):
     path.write_text(json.dumps(hist, ensure_ascii=False), encoding="utf-8")
 
 
+def trade_rules(cfg: dict, top_n: int) -> dict:
+    r = cfg.get("trade_rules") or {}
+    streak_min = int(r.get("entry_streak_min", 2))
+    exit_rank = int(round(top_n * float(r.get("exit_rank_multiplier", 2))))
+    return {"entry_streak_min": streak_min, "exit_rank": exit_rank, "top_n": top_n}
+
+
+def assign_actions(result: dict, cfg: dict, prev_codes: set[str], names: dict[str, str]):
+    """① 버퍼 구간 ② 연속 추천 규칙으로 종목별 행동을 붙인다.
+
+    buy  : 추천 + 연속 추천 일수 >= entry_streak_min  → 매수 가능
+    new  : 추천이지만 첫날                            → 신규 · 내일 확인
+    hold : 추천 밖이지만 exit_rank 이내               → 보유 중이면 유지 (버퍼)
+    exit : exit_rank 밖 또는 공시 제외                → 보유 중이면 청산 신호
+    """
+    rules = trade_rules(cfg, result["top_n"])
+    smin, exit_rank = rules["entry_streak_min"], rules["exit_rank"]
+    for s in result["stocks"]:
+        if s.get("excluded"):
+            s["action"] = "exit"
+        elif s["recommended"]:
+            s["action"] = "buy" if (s.get("streak") or 0) >= smin else "new"
+        elif s["rank"] <= exit_rank:
+            s["action"] = "hold"
+        else:
+            s["action"] = "exit"
+    ranks = {s["code"]: s for s in result["stocks"]}
+    try:  # 후보에서 빠진 종목은 이름을 지난 추천 기록에서 찾는다
+        past = json.loads((OUT / "picks.json").read_text(encoding="utf-8")).get(result["market"], [])
+        names = {**{p["code"]: p["name"] for p in past}, **names}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    dropped = []
+    for code in sorted(prev_codes):
+        s = ranks.get(code)
+        if s is None:
+            dropped.append({"code": code, "name": names.get(code, code), "rank": None,
+                            "reason": "상세 분석 후보(기술점수 상위) 밖으로 밀림"})
+        elif s["action"] == "exit":
+            dropped.append({"code": code, "name": s["name"], "rank": s["rank"],
+                            "reason": "공시 제외" if s.get("excluded") else f"{exit_rank}위 밖 ({s['rank']}위)"})
+    result["rules"] = rules
+    result["dropped"] = dropped
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--market", choices=["kr", "us", "all"], default="kr")
@@ -286,6 +331,7 @@ def main():
         result["demo"] = args.demo
         prev_codes = previous_picks(mkt, result["updated_at"][:10])
         update_history(mkt, result)
+        assign_actions(result, cfg, prev_codes, ctx["names"])
         (OUT / f"{mkt}.json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
         log(f"저장: docs/data/{mkt}.json")
         if args.demo:
@@ -333,7 +379,9 @@ def post_process(mkt: str, result: dict, ctx: dict, cfg: dict, prev_codes: set[s
         codes = [h["code"] for h in hs]
         disc = col.disclosures(codes, cfg.get("disclosure", {})) if hasattr(col, "disclosures") else {}
         rec = {s["code"] for s in result["stocks"] if s["recommended"]}
-        checked = holdings.check(hs, px, ctx["names"], disc, rec, fetch)
+        ranks = {s["code"]: s["rank"] for s in result["stocks"] if not s.get("excluded")}
+        exit_rank = (result.get("rules") or {}).get("exit_rank")
+        checked = holdings.check(hs, px, ctx["names"], disc, rec, fetch, ranks=ranks, exit_rank=exit_rank)
         log(f"보유 종목 점검: {len(checked)}개, 경고 {sum(1 for h in checked if any(a[0] in '🔴🟠⛔⚠❓' for a in h['alerts']))}개")
 
     # 3) 텔레그램
