@@ -69,16 +69,28 @@ def compose(result: dict, holdings: list[dict], perf: dict | None, prev_codes: s
     L.append("")
     for s in rec[:top]:
         m, k = s["metrics"], s.get("risk") or {}
-        new = " 🆕" if s["code"] not in prev_codes else ""
+        act = s.get("action")
+        new = " ✅매수 가능" if act == "buy" else " 🆕신규·내일 확인" if act == "new" else (" 🆕" if s["code"] not in prev_codes else "")
         sig = next((x for x in s["signals"] if not x.startswith("⚠")), s["signals"][0] if s["signals"] else "")
         tot = s["scores"].get("total")
         L.append(f"{s['rank']}. <b>{_e(s['name'])}</b> {'–' if tot is None else f'{tot:.1f}'}점{new}")
         L.append(f"   {_won(m.get('close'))}원 ({_pct(m.get('change_pct'))}) · 손절 {_won(k.get('stop_atr'))}"
                  f"{' · ' + _e(sig) if sig else ''}")
-    dropped = [s for s in result["stocks"] if s["code"] in prev_codes and not s["recommended"]]
-    if dropped:
-        L.append("")
-        L.append("↘️ 추천 제외: " + ", ".join(_e(s["name"]) for s in dropped[:8]))
+    if "dropped" in result:
+        buffer = [s for s in result["stocks"] if s["code"] in prev_codes and s.get("action") == "hold"]
+        if buffer or result["dropped"]:
+            L.append("")
+        if buffer:
+            L.append("🟡 버퍼 구간(보유 유지): " + ", ".join(f"{_e(s['name'])}({s['rank']}위)" for s in buffer[:8]))
+        if result["dropped"]:
+            L.append("🔴 청산 신호: " + ", ".join(
+                f"{_e(d['name'])}({d['rank']}위)" if d.get("rank") else f"{_e(d['name'])}(후보 밖)"
+                for d in result["dropped"][:8]))
+    else:
+        dropped = [s for s in result["stocks"] if s["code"] in prev_codes and not s["recommended"]]
+        if dropped:
+            L.append("")
+            L.append("↘️ 추천 제외: " + ", ".join(_e(s["name"]) for s in dropped[:8]))
     excl = [s for s in result["stocks"] if s.get("excluded")]
     if excl:
         L.append("⛔ 공시로 제외: " + ", ".join(f"{_e(s['name'])}({_e(s['signals'][0].split(': ')[-1])})" for s in excl[:5]))
