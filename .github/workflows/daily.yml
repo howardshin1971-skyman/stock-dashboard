@@ -2,8 +2,13 @@ name: Stock Recommendations
 
 on:
   schedule:
-    - cron: "40 7 * * 1-5"
+    - cron: "40 7 * * 1-5"    # 국장: 평일 16:40 (한국 시간)
+    - cron: "10 22 * * 1-5"   # 미장: 화~토 07:10 (한국 시간) = 미국 월~금 장 마감 후
   workflow_dispatch:
+    inputs:
+      market:
+        description: "kr / us / all"
+        default: "all"
 
 permissions:
   contents: write
@@ -28,6 +33,16 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Pick market
+        id: mkt
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "market=${{ github.event.inputs.market }}" >> $GITHUB_OUTPUT
+          elif [ "${{ github.event.schedule }}" = "10 22 * * 1-5" ]; then
+            echo "market=us" >> $GITHUB_OUTPUT
+          else
+            echo "market=kr" >> $GITHUB_OUTPUT
+          fi
       - name: Collect and score
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -37,13 +52,13 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           HOLDINGS: ${{ secrets.HOLDINGS }}
-        run: python src/main.py --market kr
+        run: python src/main.py --market ${{ steps.mkt.outputs.market }}
       - name: Commit results
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add docs/data
-          git diff --cached --quiet || git commit -m "data: kr $(TZ=Asia/Seoul date +'%Y-%m-%d %H:%M')"
+          git diff --cached --quiet || git commit -m "data: ${{ steps.mkt.outputs.market }} $(TZ=Asia/Seoul date +'%Y-%m-%d %H:%M')"
           git pull --rebase
           git push
       - uses: actions/configure-pages@v5
