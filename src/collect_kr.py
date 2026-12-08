@@ -361,3 +361,9 @@ def index_prices(lookback_days: int) -> dict[str, pd.DataFrame | None]:
 def earnings(codes: list[str], boards: dict[str, str]) -> dict[str, dict]:
     import earnings as _e
     return _e.collect(codes, boards)
+
+
+# ───────────────────────── 공시 위험 필터 ─────────────────────────
+def disclosures(codes: list[str], cfg: dict) -> dict[str, dict]:
+    import disclosures as _d
+    return _d.scan(codes, cfg)

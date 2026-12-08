@@ -81,6 +81,18 @@ button, select, input { font: inherit; color: inherit; }
 .lv-보통 { background: var(--surface-2); color: var(--text-secondary); }
 .lv-낮음 { background: var(--good-bg); color: var(--good-text); }
 .note { font-size: 11.5px; color: var(--text-tertiary); margin-top: 6px; }
+.perf { margin-top: 16px; padding: 16px; }
+.perf h2 { font-size: 16px; margin: 0 0 4px; }
+.perf .kpis { margin: 12px 0; }
+.perf table td, .perf table th { padding: 7px 8px; }
+.perf .tbl-scroll { max-height: 420px; }
+.disc a { display: flex; gap: 8px; align-items: baseline; padding: 5px 0; border-bottom: 1px solid var(--grid); color: var(--text-primary); text-decoration: none; font-size: 13px; }
+.disc a:hover { text-decoration: underline; }
+.dk { font-size: 11px; padding: 1px 7px; border-radius: 999px; white-space: nowrap; }
+.dk-severe { background: var(--bad-bg); color: var(--bad-text); }
+.dk-caution { background: var(--warn-bg); color: var(--warn-text); }
+.dk-positive { background: var(--good-bg); color: var(--good-text); }
+.xbadge { font-size: 11px; padding: 0 6px; border-radius: 999px; background: var(--bad-bg); color: var(--bad-text); margin-left: 4px; }
 .filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
 .filters input[type=search] { border: 1px solid var(--border); background: var(--surface-1); border-radius: 8px; padding: 6px 10px; min-width: 180px; }
 .filters select { border: 1px solid var(--border); background: var(--surface-1); border-radius: 8px; padding: 6px 8px; }
@@ -205,6 +217,8 @@ details.method li { margin: 3px 0; color: var(--text-secondary); }
     <div class="card detail" id="detail"><div class="empty">종목을 선택하세요</div></div>
   </div>
 
+  <section class="card perf" id="perf"></section>
+
   <details class="card method">
     <summary>점수 산정 방식</summary>
     <ul>
@@ -214,6 +228,8 @@ details.method li { margin: 3px 0; color: var(--text-secondary); }
       <li><b>뉴스 점수</b> — 상위 종목의 최근 7일 뉴스 헤드라인을 Claude가 읽고 호재/악재 정도(−1~1)를 0~100으로 환산. 점수 계산은 코드가, 해설만 AI가 담당.</li>
       <li><b>시장 체제</b> — 코스피·코스닥의 200일선 위/아래, 50일선과 200일선 교차, 200일선 기울기, 분석 종목 중 200일선 위 비율을 합산해 상승장·중립·하락장을 판정합니다. 체제에 따라 추천 수가 달라집니다(기본 20·15·8개).</li>
       <li><b>리스크</b> — ATR(14일 평균 변동폭), 60일 연환산 변동성, 1년 최대낙폭, 코스피 대비 베타, 참고 손절선(현재가−2×ATR, 최근 20일 최저가). 변동성 상위 30%는 ‘높음’으로 표시합니다. 매매 지시가 아닌 참고 정보입니다.</li>
+      <li><b>공시 필터</b> — 최근 30일 DART 공시를 확인해 횡령·배임·관리종목·상장적격성·감사의견 관련 종목은 추천에서 제외(⛔), 유상증자·CB/BW/EB 발행·감자·최대주주 변경·투자경고 등은 감점(⚠), 공급계약·자사주 취득/소각·무상증자는 가점(📢)합니다.</li>
+      <li><b>추천 성과</b> — 매일 추천 종목과 종가를 기록해 5·20거래일 뒤 수익률을 같은 기간 코스피와 비교합니다. 수수료·세금은 반영하지 않은 단순 종가 기준입니다.</li>
       <li><b>종합 점수</b> — 가중합 <span id="weights"></span>. 값이 없는 요소는 가중치에서 빠집니다.</li>
     </ul>
   </details>
@@ -275,6 +291,7 @@ async function render() {
   $("#demoBadge").hidden = !d.demo;
   const w = d.weights; $("#weights").textContent = `기술 ${w.technical} · 수급 ${w.flow} · 재무 ${w.fundamental} · 뉴스 ${w.news}`;
   renderRegime(d.regime);
+  renderPerf();
   const rec = d.stocks.filter((x) => x.recommended);
   const avg = rec.reduce((a, x) => a + (x.scores.total || 0), 0) / (rec.length || 1);
   $("#kpis").innerHTML = [
@@ -290,11 +307,11 @@ async function render() {
   const list = visible(d);
   $("#rows").innerHTML = list.length ? list.map((x) => {
     const sc = x.scores, m = x.metrics;
-    const sig = x.signals.slice(0, 2).map((s) => `<span class="chip ${s.startsWith("⚠") ? "warn" : ""}">${esc(s)}</span>`).join("");
+    const sig = x.signals.slice(0, 2).map((s) => `<span class="chip ${/^[⚠⛔]/.test(s) ? "warn" : ""}">${esc(s)}</span>`).join("");
     const parts = ["technical", "flow", "fundamental", "news"].map((k) => isNum(sc[k]) ? Math.round(sc[k]) : "–").join(" · ");
     return `<tr class="row ${x.code === state.sel ? "sel" : ""}" data-code="${esc(x.code)}" tabindex="0">
       <td class="rank">${x.rank}</td>
-      <td><div class="nm">${esc(x.name)}</div><div class="cd">${esc(x.code)} · ${esc(x.board)}${x.streak > 1 ? ` · <span class="streak">${x.streak}일 연속</span>` : ""}</div></td>
+      <td><div class="nm">${esc(x.name)}${x.excluded ? '<span class="xbadge">⛔ 제외</span>' : ""}</div><div class="cd">${esc(x.code)} · ${esc(x.board)}${x.streak > 1 ? ` · <span class="streak">${x.streak}일 연속</span>` : ""}</div></td>
       <td class="num">${fmtPrice(m.close, state.mkt)}</td>
       <td class="num ${cls(m.change_pct)}">${fmtPct(m.change_pct, 2)}</td>
       <td style="white-space:nowrap" title="기술·수급·재무·뉴스: ${parts}"><span class="bar"><i style="width:${sc.total || 0}%"></i></span><b>${fmtNum(sc.total, 1)}</b></td>
@@ -337,7 +354,7 @@ function renderDetail(x) {
     <div class="chart" id="vc"></div>
     <div class="sec"><h3>점수 구성 · 종합 ${fmtNum(sc.total, 1)}점</h3><div class="scores">
       ${scoreRow("technical", "기술")}${scoreRow("flow", "수급")}${scoreRow("fundamental", "재무")}${scoreRow("news", "뉴스")}</div></div>
-    <div class="sec"><h3>추천 근거</h3><div class="chips">${x.signals.map((s) => `<span class="chip ${s.startsWith("⚠") ? "warn" : ""}">${esc(s)}</span>`).join("") || "<span class='cd'>뚜렷한 시그널 없음</span>"}</div></div>
+    <div class="sec"><h3>추천 근거</h3><div class="chips">${x.signals.map((s) => `<span class="chip ${/^[⚠⛔]/.test(s) ? "warn" : ""}">${esc(s)}</span>`).join("") || "<span class='cd'>뚜렷한 시그널 없음</span>"}</div></div>
     <div class="sec"><h3>주요 지표</h3><div class="metrics">
       ${met("1개월", `<span class="${cls(m.ret_1m)}">${fmtPct(m.ret_1m)}</span>`)}
       ${met("3개월", `<span class="${cls(m.ret_3m)}">${fmtPct(m.ret_3m)}</span>`)}
@@ -353,8 +370,42 @@ function renderDetail(x) {
       ${met("순이익 성장" + epLabel(m), fmtPct(m.net_income_growth))}
       ${met("거래량 (5일/50일)", fmtNum(m.vol_ratio, 2, "배"))}
       ${flowMetrics.join("")}
-    </div></div>${riskHtml(x)}${ai}${news}`;
+    </div></div>${riskHtml(x)}${discHtml(x)}${ai}${news}`;
   drawPrice(x);
+}
+
+function discHtml(x) {
+  const d = x.disclosures || []; if (!d.length) return "";
+  const kn = { severe: "제외", caution: "주의", positive: "호재" };
+  return `<div class="sec disc"><h3>최근 공시 (30일)</h3>${d.map((it) => {
+    const dt = String(it.date || ""); const safe = /^https?:\/\//.test(it.url || "") ? it.url : "#";
+    return `<a href="${esc(safe)}" target="_blank" rel="noopener"><span class="dk dk-${esc(it.kind)}">${kn[it.kind] || ""}</span><span>${esc(it.title)}</span><span class="cd">${dt.slice(4, 6)}.${dt.slice(6, 8)}</span></a>`;
+  }).join("")}</div>`;
+}
+
+async function renderPerf() {
+  const el = $("#perf");
+  let p = null;
+  try { const r = await fetch(`data/performance.json?t=${Date.now()}`); if (r.ok) p = await r.json(); } catch (e) {}
+  if (!p || p.market !== state.mkt) { el.innerHTML = `<h2>📈 추천 성과</h2><div class="cd">아직 기록이 없습니다. 매일 실행될 때마다 추천 종목이 기록되고, 5거래일 뒤부터 성과가 집계됩니다.</div>`; return; }
+  const h5 = p.summary.h5 || {}, h20 = p.summary.h20 || {};
+  const tile = (l, v, s) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v} <small>${s}</small></div></div>`;
+  const c = (v) => `<span class="${cls(v)}">${fmtPct(v, 2)}</span>`;
+  const tiles = h5.n ? [
+    tile("5거래일 평균 수익률", c(h5.avg), `${h5.n}건`),
+    tile("같은 기간 코스피 대비", c(h5.excess_avg), `코스피 ${fmtPct(h5.bench_avg, 2)}`),
+    tile("승률 (수익 난 비율)", `${fmtNum(h5.win_rate, 0)}%`, `코스피 이긴 비율 ${fmtNum(h5.beat_rate, 0)}%`),
+    tile("20거래일 평균 수익률", h20.n ? c(h20.avg) : "–", h20.n ? `코스피 대비 ${fmtPct(h20.excess_avg, 2)} · ${h20.n}건` : "20거래일 뒤부터"),
+  ].join("") : "";
+  const rows = (p.picks || []).map((e) => `<tr><td>${esc(e.date.slice(5).replace("-", "/"))}</td><td class="nm">${esc(e.name)}</td>
+    <td class="num">${fmtNum(e.score, 1)}</td><td class="num">${fmtPrice(e.price, state.mkt)}</td>
+    <td class="num">${c(e.ret_now)}</td><td class="num">${c(e.ret_5)}</td><td class="num">${c(e.ret_20)}</td>
+    <td class="num cd">${fmtPct(e.bench_now, 2)}</td></tr>`).join("");
+  el.innerHTML = `<h2>📈 추천 성과</h2>
+    <div class="cd">${esc(p.first_date || "")}부터 기록 · 총 ${p.total_picks}건 · 종가 기준(수수료·세금 미반영). 과거 성과가 미래 수익을 보장하지 않습니다.</div>
+    ${h5.n ? `<div class="kpis">${tiles}</div>` : `<div class="cd" style="margin:10px 0">5거래일이 지나면 성과 집계가 시작됩니다.</div>`}
+    <div class="tbl-scroll"><table><thead><tr><th>추천일</th><th>종목</th><th class="num">점수</th><th class="num">추천가</th>
+    <th class="num">현재까지</th><th class="num">5일</th><th class="num">20일</th><th class="num">코스피(현재까지)</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 function epLabel(m) {

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -19,7 +20,10 @@ import yaml
 sys.path.insert(0, str(Path(__file__).parent))
 
 import indicators as ind  # noqa: E402
+import holdings  # noqa: E402
 import news_ai  # noqa: E402
+import notify  # noqa: E402
+import performance  # noqa: E402
 import regime as rg  # noqa: E402
 import scoring as sc  # noqa: E402
 from common import log, now_kst  # noqa: E402
@@ -171,18 +175,29 @@ def run_market(mkt: str, col, cfg: dict) -> dict:
         cand.loc[code, "score_news"] = round((res["sentiment"] + 1) * 50, 1)
     cand["score_total"] = sc.total_scores(cand, cfg["weights"])
 
+    # ── 공시 위험 필터 (DART) ──
+    disc = col.disclosures(list(cand.index), cfg.get("disclosure", {})) if hasattr(col, "disclosures") else {}
+    cand["excluded"] = False
+    for code, d in disc.items():
+        cand.loc[code, "score_total"] = round(float(np.clip(cand.loc[code, "score_total"] + d["adj"], 0, 100)), 1)
+        cand.loc[code, "excluded"] = d["exclude"]
+
     # ── 결과 정리 ──
     final = cand.sort_values("score_total", ascending=False)
-    stocks = []
+    stocks, n_rec = [], 0
     for rank, (code, r) in enumerate(final.iterrows(), 1):
+        is_rec = (not bool(r["excluded"])) and n_rec < top_n
+        n_rec += is_rec
         meta = uni.loc[code]
         sector = r.get("sector") if isinstance(r.get("sector"), str) else meta.get("sector")
         stocks.append(clean({
             "rank": rank, "code": code, "name": meta["name"], "board": meta["market"],
             "sector": sector if isinstance(sector, str) else None,
-            "recommended": rank <= top_n,
+            "recommended": is_rec,
+            "excluded": bool(r["excluded"]),
             "scores": {k: r.get(f"score_{k}") for k in ("total", "technical", "flow", "fundamental", "news")},
-            "signals": signals_for(mkt, r),
+            "signals": disc.get(code, {}).get("signals", []) + signals_for(mkt, r),
+            "disclosures": disc.get(code, {}).get("items", []),
             "metrics": {k: r.get(k) for k in (
                 "close", "change_pct", "ret_1m", "ret_3m", "ret_6m", "high52", "from_high52_pct",
                 "rsi14", "vol_ratio", "trading_value_20d", "rs_rank", "vcp", "vcp_contractions",
@@ -205,7 +220,9 @@ def run_market(mkt: str, col, cfg: dict) -> dict:
         "universe_size": len(uni), "analyzed": len(allc),
         "ai_enabled": bool(ai), "weights": cfg["weights"], "top_n": top_n,
         "regime": reg,
+        "disclosure_enabled": bool(disc) or bool(os.environ.get("DART_API_KEY")),
         "stocks": stocks,
+        "_ctx": {"px": px, "indices": indices, "col": col, "names": uni["name"].to_dict()},
     }
 
 
@@ -265,12 +282,67 @@ def main():
             log(f"!!! {mkt} 실패: {e!r} — 기존 데이터 유지")
             failed.append(mkt)
             continue
+        ctx = result.pop("_ctx")
         result["demo"] = args.demo
+        prev_codes = previous_picks(mkt, result["updated_at"][:10])
         update_history(mkt, result)
         (OUT / f"{mkt}.json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
         log(f"저장: docs/data/{mkt}.json")
+        if args.demo:
+            continue
+        try:
+            post_process(mkt, result, ctx, cfg, prev_codes)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            log("!!! 후처리(성과·보유·알림) 중 오류 — 추천 데이터는 정상 저장됨")
     if failed:
+        if notify.enabled():
+            notify.send(f"⚠️ <b>추천종목 수집 실패</b> ({', '.join(failed)})\nGitHub Actions 로그를 확인하세요.")
         sys.exit(f"수집 실패: {failed} — 위 로그를 확인하세요")
+
+
+def previous_picks(mkt: str, today: str) -> set[str]:
+    path = OUT / "history.json"
+    if not path.exists():
+        return set()
+    hist = json.loads(path.read_text(encoding="utf-8")).get(mkt, {})
+    days = [d for d in sorted(hist) if d < today]
+    return set(hist[days[-1]]) if days else set()
+
+
+def post_process(mkt: str, result: dict, ctx: dict, cfg: dict, prev_codes: set[str]):
+    """추천 성과 기록·집계 → 보유 종목 점검 → 텔레그램 알림."""
+    col, px = ctx["col"], ctx["px"]
+    fetch = lambda codes: col.prices(codes, cfg["lookback_days"])  # noqa: E731
+    bench_df = (ctx["indices"] or {}).get("코스피")
+    bench = bench_df["Close"] if bench_df is not None else None
+
+    # 1) 추천 성과
+    rows = performance.record(OUT / "picks.json", mkt, result["updated_at"][:10], result["stocks"])
+    perf = performance.evaluate(rows, px, bench, fetch)
+    perf.update({"market": mkt, "updated_at": result["updated_at"]})
+    (OUT / "performance.json").write_text(json.dumps(clean(perf), ensure_ascii=False), encoding="utf-8")
+    s5 = perf["summary"].get("h5", {})
+    log(f"추천 성과: 기록 {perf['total_picks']}건, 5거래일 집계 {s5.get('n', 0)}건")
+
+    # 2) 보유 종목 (Secret HOLDINGS, 공개 파일에 쓰지 않음)
+    hs = holdings.from_env()
+    checked = []
+    if hs:
+        codes = [h["code"] for h in hs]
+        disc = col.disclosures(codes, cfg.get("disclosure", {})) if hasattr(col, "disclosures") else {}
+        rec = {s["code"] for s in result["stocks"] if s["recommended"]}
+        checked = holdings.check(hs, px, ctx["names"], disc, rec, fetch)
+        log(f"보유 종목 점검: {len(checked)}개, 경고 {sum(1 for h in checked if any(a[0] in '🔴🟠⛔⚠❓' for a in h['alerts']))}개")
+
+    # 3) 텔레그램
+    if notify.enabled():
+        text = notify.compose(result, checked, perf, prev_codes, cfg.get("dashboard_url", ""),
+                              cfg.get("telegram_top", 10))
+        notify.send(text)
+    else:
+        log("텔레그램 설정 없음 → 알림 생략")
 
 
 if __name__ == "__main__":
