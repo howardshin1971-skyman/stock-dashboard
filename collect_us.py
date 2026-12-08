@@ -85,18 +85,37 @@ def fundamentals(code: str) -> dict:
 
 
 def index_prices(lookback_days: int) -> dict[str, pd.DataFrame | None]:
-    """시장 체제 감지용 지수: S&P500, 나스닥."""
-    import yfinance as yf
+    """시장 체제 감지용 지수: S&P500, 나스닥. yfinance(두 방식) → FinanceDataReader 순으로 시도."""
+    cols = ["Open", "High", "Low", "Close", "Volume"]
+
+    def tidy(df):
+        if df is None or len(df) == 0:
+            return None
+        if hasattr(df.columns, "levels"):  # 멀티인덱스 컬럼 정리
+            df.columns = df.columns.get_level_values(0)
+        df = df[[c for c in cols if c in df.columns]].dropna(subset=["Close"]).astype(float)
+        if df.index.tz is not None:
+            df.index = df.index.tz_localize(None)
+        if "Volume" not in df:
+            df["Volume"] = 0.0
+        return df if len(df) >= 210 else None
 
     out = {}
-    for name, sym in (("S&P500", "^GSPC"), ("나스닥", "^IXIC")):
+    for name, ysym, fsym in (("S&P500", "^GSPC", "US500"), ("나스닥", "^IXIC", "IXIC")):
+        df, errs = None, []
         try:
-            df = yf.download(sym, period="2y", auto_adjust=True, progress=False)
-            if hasattr(df.columns, "levels"):  # 단일 종목도 멀티인덱스로 올 때가 있음
-                df.columns = df.columns.get_level_values(0)
-            out[name] = df[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Close"]).astype(float)
-            log(f"지수 {name}: {len(out[name])}일")
+            import yfinance as yf
+            df = tidy(yf.Ticker(ysym).history(period="2y", auto_adjust=True))
+            if df is None:
+                df = tidy(yf.download(ysym, period="2y", auto_adjust=True, progress=False))
         except Exception as e:
-            log(f"지수 실패 {name}: {e!r}")
-            out[name] = None
+            errs.append(f"yfinance {e!r}")
+        if df is None:
+            try:
+                import FinanceDataReader as fdr
+                df = tidy(fdr.DataReader(fsym, (pd.Timestamp.today() - pd.Timedelta(days=760)).strftime("%Y-%m-%d")))
+            except Exception as e:
+                errs.append(f"FDR {e!r}")
+        out[name] = df
+        log(f"지수 {name}: {0 if df is None else len(df)}일" + (f" ({'; '.join(errs)})" if errs and df is None else ""))
     return out
