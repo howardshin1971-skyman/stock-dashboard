@@ -57,7 +57,8 @@ def _pct(v, d=1) -> str:
 
 
 def compose(result: dict, holdings: list[dict], perf: dict | None, prev_codes: set[str],
-            dashboard: str, top: int = 10, mkt: str = "kr", bench: str = "코스피") -> str:
+            dashboard: str, top: int = 10, mkt: str = "kr", bench: str = "코스피",
+            swing: dict | None = None, swing_perf: dict | None = None) -> str:
     kr = mkt == "kr"
 
     def money(v):
@@ -114,6 +115,19 @@ def compose(result: dict, holdings: list[dict], perf: dict | None, prev_codes: s
             L.append(f"   손절선 {money(h['stop'])} ({_pct(h['stop_gap_pct'])})")
             for a in h["alerts"]:
                 L.append(f"   {_e(a)}")
+
+    if swing and swing.get("stocks"):
+        L.append("")
+        L.append(f"🔁 <b>단기 스윙</b> (며칠~2주, 기간 손절 {swing['rules']['time_stop_days']}거래일)")
+        for s in swing["stocks"][:5]:
+            pl, m = s["plan"], s["metrics"]
+            L.append(f"{s['rank']}. <b>{_e(s['name'])}</b> {s['score']:.0f}점 · {_e('/'.join(s['setups']))}")
+            L.append(f"   {money(m.get('close'))} · 손절 {money(pl['stop'])} ({_pct(pl['stop_pct'])}) · "
+                     f"목표 {money(pl['target'])} ({_pct(pl['target_pct'])}) · ~{pl['time_stop'][5:].replace('-', '/')}")
+        sp = (swing_perf or {}).get("summary") or {}
+        if sp.get("n_closed"):
+            L.append(f"   스윙 성과 ({sp['n_closed']}건 청산): 평균 {_pct(sp['avg'])}, 승률 {sp['win_rate']:.0f}%, "
+                     f"목표 도달 {sp['target_rate']:.0f}% (비용 차감)")
 
     if perf:
         s5 = perf.get("summary", {}).get("h5", {})

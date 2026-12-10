@@ -26,6 +26,7 @@ import notify  # noqa: E402
 import performance  # noqa: E402
 import regime as rg  # noqa: E402
 import scoring as sc  # noqa: E402
+import swing  # noqa: E402
 from common import log, now_kst  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -214,6 +215,9 @@ def run_market(mkt: str, col, cfg: dict) -> dict:
             "prices": price_series(px[code]),
         }))
     log(f"===== {MARKET_LABEL[mkt]} 완료: 후보 {len(stocks)}개 / 추천 {top_n}개 =====")
+
+    # ── 단기 스윙 (며칠~2주, 국내만) ── 실패해도 중기 추천에는 영향 없음
+    sw = run_swing(mkt, px, allc, uni, stocks, flow, col, cfg) if mkt == "kr" else None
     return {
         "market": mkt, "label": MARKET_LABEL[mkt],
         "updated_at": now_kst().isoformat(timespec="minutes"),
@@ -222,8 +226,25 @@ def run_market(mkt: str, col, cfg: dict) -> dict:
         "regime": reg,
         "disclosure_enabled": bool(disc) or bool(os.environ.get("DART_API_KEY")),
         "stocks": stocks,
+        "swing": sw,
         "_ctx": {"px": px, "indices": indices, "col": col, "names": uni["name"].to_dict()},
     }
+
+
+def run_swing(mkt, px, allc, uni, stocks, flow, col, cfg):
+    try:
+        sectors = {s["code"]: s["sector"] for s in stocks}
+        if "sector" in uni:
+            sectors = {**uni["sector"].dropna().to_dict(), **{k: v for k, v in sectors.items() if v}}
+        sw = swing.build(mkt, px, allc, uni["name"].to_dict(), uni["market"].to_dict(), sectors,
+                         flow, col, cfg, now_kst().strftime("%Y-%m-%d"))
+        log(f"단기 스윙: 셋업 해당 {sw['screened']}개 → 추천 {len(sw['stocks'])}개")
+        return sw
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        log("!!! 단기 스윙 계산 오류 — 중기 추천은 정상")
+        return None
 
 
 def signals_for(mkt: str, r) -> list[str]:
@@ -373,6 +394,15 @@ def post_process(mkt: str, result: dict, ctx: dict, cfg: dict, prev_codes: set[s
     s5 = perf["summary"].get("h5", {})
     log(f"추천 성과: 기록 {perf['total_picks']}건, 5거래일 집계 {s5.get('n', 0)}건 (기준 지수: {bench_name})")
 
+    # 1-2) 단기 스윙 성과 (매매 계획대로 했을 때)
+    sw_perf = None
+    if result.get("swing"):
+        sw_rows = swing.record(OUT / "picks.json", mkt, result["updated_at"][:10], result["swing"])
+        sw_perf = swing.evaluate(sw_rows, px, result["swing"]["rules"], fetch)
+        sw_perf.update({"market": mkt, "updated_at": result["updated_at"]})
+        (OUT / f"swing_perf_{mkt}.json").write_text(json.dumps(clean(sw_perf), ensure_ascii=False), encoding="utf-8")
+        log(f"스윙 성과: 기록 {sw_perf['total']}건, 청산 {sw_perf['summary']['n_closed']}건")
+
     # 2) 보유 종목 (Secret HOLDINGS, 공개 파일에 쓰지 않음) — 이 시장 종목만
     hs = [h for h in holdings.from_env() if holdings.market_of(h["code"]) == mkt]
     checked = []
@@ -388,7 +418,8 @@ def post_process(mkt: str, result: dict, ctx: dict, cfg: dict, prev_codes: set[s
     # 3) 텔레그램
     if notify.enabled():
         text = notify.compose(result, checked, perf, prev_codes, cfg.get("dashboard_url", ""),
-                              cfg.get("telegram_top", 10), mkt, bench_name or "지수")
+                              cfg.get("telegram_top", 10), mkt, bench_name or "지수",
+                              swing=result.get("swing"), swing_perf=sw_perf)
         notify.send(text)
     else:
         log("텔레그램 설정 없음 → 알림 생략")
