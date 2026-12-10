@@ -57,12 +57,19 @@ def _pct(v, d=1) -> str:
 
 
 def compose(result: dict, holdings: list[dict], perf: dict | None, prev_codes: set[str],
-            dashboard: str, top: int = 10) -> str:
+            dashboard: str, top: int = 10, mkt: str = "kr", bench: str = "코스피") -> str:
+    kr = mkt == "kr"
+
+    def money(v):
+        if v is None:
+            return "–"
+        return f"{v:,.0f}원" if kr else f"${v:,.2f}"
+
     day = result["updated_at"][:10]
     reg = result.get("regime") or {}
     icon = {"bull": "▲", "bear": "▼"}.get(reg.get("state"), "■")
     rec = [s for s in result["stocks"] if s["recommended"]]
-    L = [f"📊 <b>추천종목 {day[5:].replace('-', '/')}</b>",
+    L = [f"{'🇰🇷' if kr else '🇺🇸'} <b>{'국장' if kr else '미장'} 추천종목 {day[5:].replace('-', '/')}</b>",
          f"시장: {icon} <b>{_e(reg.get('label', '–'))}</b> · 추천 {len(rec)}개"]
     if reg.get("reasons"):
         L.append(f"<i>{_e(' / '.join(reg['reasons'][:3]))}</i>")
@@ -74,7 +81,7 @@ def compose(result: dict, holdings: list[dict], perf: dict | None, prev_codes: s
         sig = next((x for x in s["signals"] if not x.startswith("⚠")), s["signals"][0] if s["signals"] else "")
         tot = s["scores"].get("total")
         L.append(f"{s['rank']}. <b>{_e(s['name'])}</b> {'–' if tot is None else f'{tot:.1f}'}점{new}")
-        L.append(f"   {_won(m.get('close'))}원 ({_pct(m.get('change_pct'))}) · 손절 {_won(k.get('stop_atr'))}"
+        L.append(f"   {money(m.get('close'))} ({_pct(m.get('change_pct'))}) · 손절 {money(k.get('stop_atr'))}"
                  f"{' · ' + _e(sig) if sig else ''}")
     if "dropped" in result:
         buffer = [s for s in result["stocks"] if s["code"] in prev_codes and s.get("action") == "hold"]
@@ -102,9 +109,9 @@ def compose(result: dict, holdings: list[dict], perf: dict | None, prev_codes: s
             if not h.get("ok"):
                 L.append(f"• {_e(h['name'])}: {_e(h['alerts'][0])}")
                 continue
-            pnl = f" ({_won(h['pnl'])}원)" if h.get("pnl") is not None else ""
-            L.append(f"• <b>{_e(h['name'])}</b> {_won(h['close'])}원 · 수익 {_pct(h['pnl_pct'])}{pnl}")
-            L.append(f"   손절선 {_won(h['stop'])} ({_pct(h['stop_gap_pct'])})")
+            pnl = f" ({money(h['pnl'])})" if h.get("pnl") is not None else ""
+            L.append(f"• <b>{_e(h['name'])}</b> {money(h['close'])} · 수익 {_pct(h['pnl_pct'])}{pnl}")
+            L.append(f"   손절선 {money(h['stop'])} ({_pct(h['stop_gap_pct'])})")
             for a in h["alerts"]:
                 L.append(f"   {_e(a)}")
 
@@ -114,9 +121,9 @@ def compose(result: dict, holdings: list[dict], perf: dict | None, prev_codes: s
         L.append("")
         if s5.get("n"):
             L.append(f"📈 <b>추천 성과</b> (5거래일, {s5['n']}건): 평균 {_pct(s5['avg'])}, "
-                     f"코스피 대비 {_pct(s5.get('excess_avg'))}, 승률 {s5['win_rate']:.0f}%")
+                     f"{_e(bench)} 대비 {_pct(s5.get('excess_avg'))}, 승률 {s5['win_rate']:.0f}%")
             if s20.get("n"):
-                L.append(f"   20거래일 ({s20['n']}건): 평균 {_pct(s20['avg'])}, 코스피 대비 {_pct(s20.get('excess_avg'))}")
+                L.append(f"   20거래일 ({s20['n']}건): 평균 {_pct(s20['avg'])}, {_e(bench)} 대비 {_pct(s20.get('excess_avg'))}")
         else:
             L.append(f"📈 추천 성과: 기록 쌓는 중 ({perf.get('total_picks', 0)}건, 5거래일 뒤부터 집계)")
 

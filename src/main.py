@@ -361,19 +361,20 @@ def post_process(mkt: str, result: dict, ctx: dict, cfg: dict, prev_codes: set[s
     """추천 성과 기록·집계 → 보유 종목 점검 → 텔레그램 알림."""
     col, px = ctx["col"], ctx["px"]
     fetch = lambda codes: col.prices(codes, cfg["lookback_days"])  # noqa: E731
-    bench_df = (ctx["indices"] or {}).get("코스피")
-    bench = bench_df["Close"] if bench_df is not None else None
+    idx = ctx["indices"] or {}
+    bench_name = next((k for k, v in idx.items() if v is not None), None)
+    bench = idx[bench_name]["Close"] if bench_name else None
 
-    # 1) 추천 성과
+    # 1) 추천 성과 (시장별 파일)
     rows = performance.record(OUT / "picks.json", mkt, result["updated_at"][:10], result["stocks"])
     perf = performance.evaluate(rows, px, bench, fetch)
-    perf.update({"market": mkt, "updated_at": result["updated_at"]})
-    (OUT / "performance.json").write_text(json.dumps(clean(perf), ensure_ascii=False), encoding="utf-8")
+    perf.update({"market": mkt, "updated_at": result["updated_at"], "bench_name": bench_name})
+    (OUT / f"performance_{mkt}.json").write_text(json.dumps(clean(perf), ensure_ascii=False), encoding="utf-8")
     s5 = perf["summary"].get("h5", {})
-    log(f"추천 성과: 기록 {perf['total_picks']}건, 5거래일 집계 {s5.get('n', 0)}건")
+    log(f"추천 성과: 기록 {perf['total_picks']}건, 5거래일 집계 {s5.get('n', 0)}건 (기준 지수: {bench_name})")
 
-    # 2) 보유 종목 (Secret HOLDINGS, 공개 파일에 쓰지 않음)
-    hs = holdings.from_env()
+    # 2) 보유 종목 (Secret HOLDINGS, 공개 파일에 쓰지 않음) — 이 시장 종목만
+    hs = [h for h in holdings.from_env() if holdings.market_of(h["code"]) == mkt]
     checked = []
     if hs:
         codes = [h["code"] for h in hs]
@@ -387,7 +388,7 @@ def post_process(mkt: str, result: dict, ctx: dict, cfg: dict, prev_codes: set[s
     # 3) 텔레그램
     if notify.enabled():
         text = notify.compose(result, checked, perf, prev_codes, cfg.get("dashboard_url", ""),
-                              cfg.get("telegram_top", 10))
+                              cfg.get("telegram_top", 10), mkt, bench_name or "지수")
         notify.send(text)
     else:
         log("텔레그램 설정 없음 → 알림 생략")

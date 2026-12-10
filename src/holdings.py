@@ -7,6 +7,7 @@ HOLDINGS 형식 (한 줄에 한 종목, 쉼표 구분, # 으로 시작하면 주
     종목코드,매수가,수량,매수일(선택, YYYY-MM-DD),종목명(선택)
     011200,24650,60,2026-12-08
     003490,32200,37
+    NVDA,182.5,3,2026-12-01        ← 미국 종목은 티커, 가격은 달러
 """
 from __future__ import annotations
 
@@ -18,6 +19,15 @@ import pandas as pd
 import indicators as ind
 
 
+def market_of(code: str) -> str:
+    """6자리 숫자면 국장, 그 외(영문 티커)는 미장."""
+    return "kr" if code.isdigit() and len(code) == 6 else "us"
+
+
+def _fmt(v: float) -> str:
+    return f"{v:,.2f}" if v < 1000 else f"{v:,.0f}"
+
+
 def parse(text: str | None) -> list[dict]:
     out = []
     for line in (text or "").replace(";", "\n").splitlines():
@@ -27,9 +37,9 @@ def parse(text: str | None) -> list[dict]:
         p = [x.strip() for x in line.split(",")]
         if len(p) < 2 or not p[0]:
             continue
-        code = p[0].zfill(6) if p[0].isdigit() else p[0]
+        code = p[0].zfill(6) if p[0].isdigit() else p[0].upper().replace(".", "-")
         try:
-            buy = float(p[1].replace("원", ""))
+            buy = float(p[1].replace("원", "").replace("$", ""))
         except ValueError:
             continue
         qty = None
@@ -85,9 +95,9 @@ def check(holdings: list[dict], px: dict[str, pd.DataFrame], names: dict[str, st
             "high_since": high, "ma20": ma20,
         })
         if last <= trail:
-            r["alerts"].append(f"🔴 손절선 이탈 (기준 {trail:,.0f})")
+            r["alerts"].append(f"🔴 손절선 이탈 (기준 {_fmt(trail)})")
         elif (last / trail - 1) * 100 < 2:
-            r["alerts"].append(f"🟠 손절선 2% 이내 접근 (기준 {trail:,.0f})")
+            r["alerts"].append(f"🟠 손절선 2% 이내 접근 (기준 {_fmt(trail)})")
         if not np.isnan(ma20) and last < ma20:
             r["alerts"].append("🟠 20일선 아래")
         if high > 0 and (last / high - 1) * 100 <= -10:
