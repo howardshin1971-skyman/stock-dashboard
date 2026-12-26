@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import indicators as ind  # noqa: E402
 import holdings  # noqa: E402
+import minervini  # noqa: E402
 import news_ai  # noqa: E402
 import notify  # noqa: E402
 import performance  # noqa: E402
@@ -227,7 +228,9 @@ def run_market(mkt: str, col, cfg: dict) -> dict:
         "disclosure_enabled": bool(disc) or bool(os.environ.get("DART_API_KEY")),
         "stocks": stocks,
         "swing": sw,
-        "_ctx": {"px": px, "indices": indices, "col": col, "names": uni["name"].to_dict()},
+        "_ctx": {"px": px, "indices": indices, "col": col, "names": uni["name"].to_dict(),
+                 "codes": list(allc.index), "boards": uni["market"].to_dict(),
+                 "sectors": uni["sector"].to_dict() if "sector" in uni else {}},
     }
 
 
@@ -245,6 +248,31 @@ def run_swing(mkt, px, allc, uni, stocks, flow, col, cfg):
         traceback.print_exc()
         log("!!! 단기 스윙 계산 오류 — 중기 추천은 정상")
         return None
+
+
+def run_minervini(mkt: str, result: dict, ctx: dict, cfg: dict):
+    """미너비니 모드 (별도 파일로 저장). 종합 점수·추천에는 영향을 주지 않는다."""
+    if (cfg.get("minervini") or {}).get("enabled", True) is False:
+        return
+    try:
+        col, stocks = ctx["col"], result["stocks"]
+        keys = ("revenue_growth", "op_income_growth", "net_income_growth", "op_turnaround", "op_loss", "earnings_period")
+        funda = {s["code"]: {k: s["metrics"].get(k) for k in keys} for s in stocks}
+        sectors = {**ctx["sectors"], **{s["code"]: s["sector"] for s in stocks if s.get("sector")}}
+        disc = (lambda codes: col.disclosures(codes, cfg.get("disclosure", {}))) if hasattr(col, "disclosures") else None
+        mv = minervini.build(ctx["px"], ctx["codes"], ctx["names"], ctx["boards"], sectors,
+                             result["regime"], cfg, funda, disc)
+        flags = mv.pop("flags")
+        for s in stocks:
+            s["minervini"] = flags.get(s["code"])
+        mv.update({"market": mkt, "label": result["label"], "updated_at": result["updated_at"], "demo": result["demo"]})
+        (OUT / f"minervini_{mkt}.json").write_text(json.dumps(clean(mv), ensure_ascii=False), encoding="utf-8")
+        m = mv["summary"]
+        log(f"미너비니 모드: 템플릿 통과 {m['template']}/{m['analyzed']}개, VCP {m['vcp']}개, 매수 가능 {m['buy']}개")
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        log("!!! 미너비니 모드 계산 오류 — 기존 추천은 정상")
 
 
 def signals_for(mkt: str, r) -> list[str]:
@@ -353,6 +381,7 @@ def main():
         prev_codes = previous_picks(mkt, result["updated_at"][:10])
         update_history(mkt, result)
         assign_actions(result, cfg, prev_codes, ctx["names"])
+        run_minervini(mkt, result, ctx, cfg)
         (OUT / f"{mkt}.json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
         log(f"저장: docs/data/{mkt}.json")
         if args.demo:

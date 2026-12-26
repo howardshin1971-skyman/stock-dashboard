@@ -57,3 +57,23 @@ telegram_top: 10
 trade_rules:
   entry_streak_min: 2       # ② 연속 N일 추천된 종목만 '매수 가능' (첫날은 '신규 · 내일 확인')
   exit_rank_multiplier: 2   # ① 추천 수 × N 순위 밖으로 밀려야 '청산 신호' (하락장 8개 → 16위, 중립 15개 → 30위)
+
+# 미너비니 모드 (종합 점수와 별개로 계산 → docs/minervini.html)
+# 적지 않은 항목은 src/minervini.py 의 DEFAULTS 값을 쓴다.
+minervini:
+  enabled: true
+  rs_min: 70                # 상대강도 백분위 하한
+  low52_min_pct: 30         # 52주 저점 대비 최소 상승률(%). 25로 보는 자료도 있음
+  high52_max_pct: 25        # 52주 고점 대비 최대 하락률(%)
+  shrink: 0.8               # VCP: 다음 조정 폭이 직전의 80% 이하
+  last_depth_max: 10        # VCP: 마지막 수축 최대 깊이(%)
+  breakout_volume: 1.4      # 돌파일 거래량 ÷ 직전 50일 평균
+  breakout_max_days: 5      # 돌파 후 매수 가능으로 볼 거래일
+  chase_max_pct: 5          # 피벗보다 이만큼(%) 넘게 오르면 추격 금지
+  stop_max_pct: 10          # 손절폭 상한(%)
+  risk_per_trade_pct: 1.25  # 거래당 위험(자본 대비 %)
+  position_max_pct: 25      # 한 종목 최대 비중(%)
+  regime_risk:              # 시장 체제별 거래당 위험 배수 (예: 하락장 1.25% × 0.25)
+    bull: 1.0
+    neutral: 0.5
+    bear: 0.25

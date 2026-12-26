@@ -184,6 +184,7 @@ details.method li { margin: 3px 0; color: var(--text-secondary); }
     <span class="badge" id="demoBadge" hidden>데모 데이터</span>
     <div class="spacer"></div>
     <a class="btn" id="swingLink" href="swing.html" title="국내 종목 · 며칠~2주 보유 단기 셋업">🔁 단기 스윙 (국내)</a>
+    <a class="btn" href="minervini.html" title="트렌드 템플릿 필수 통과 · VCP · 피벗 · 매수 수량">🎯 미너비니 모드</a>
     <div class="tabs" role="tablist">
       <button role="tab" data-mkt="kr" aria-selected="true">🇰🇷 국내</button>
       <button role="tab" data-mkt="us" aria-selected="false">🇺🇸 미국</button>
@@ -240,6 +241,7 @@ details.method li { margin: 3px 0; color: var(--text-secondary); }
       <li><b>리스크</b> — ATR(14일 평균 변동폭), 60일 연환산 변동성, 1년 최대낙폭, 지수 대비 베타, 참고 손절선(현재가−2×ATR, 최근 20일 최저가). 변동성 상위 30%는 ‘높음’으로 표시합니다. 매매 지시가 아닌 참고 정보입니다.</li>
       <li><b>공시 필터 (국내)</b> — 최근 30일 DART 공시를 확인해 횡령·배임·관리종목·상장적격성·감사의견 관련 종목은 추천에서 제외(⛔), 유상증자·CB/BW/EB 발행·감자·최대주주 변경·투자경고 등은 감점(⚠), 공급계약·자사주 취득/소각·무상증자는 가점(📢)합니다.</li>
       <li><b>매매 규칙</b> — 순위가 하루 만에 크게 바뀌는 것을 막기 위해 두 가지 규칙을 씁니다. ① <b>연속 추천</b>: 2일 연속 추천된 종목만 '매수 가능', 첫날은 '신규·내일 확인'. ② <b>버퍼 구간</b>: 추천 수의 2배 순위(하락장 8개 → 16위)까지는 '보유 유지', 그 밖으로 밀리거나 상세 분석 후보에서 빠지면 '청산 신호'. 설정은 <code>config.yaml</code> 의 <code>trade_rules</code>.</li>
+      <li><b>🎯 통과</b> — 미너비니 트렌드 템플릿 8개 조건을 모두 만족한 종목입니다. 종합 점수에는 반영하지 않으며, 매수 신호도 아닙니다. 자세한 내용은 <a href="minervini.html">미너비니 모드</a>에서 확인하세요.</li>
       <li><b>추천 성과</b> — 매일 추천 종목과 종가를 기록해 5·20거래일 뒤 수익률을 같은 기간 지수(국내 코스피, 미국 S&P500)와 비교합니다. 수수료·세금은 반영하지 않은 단순 종가 기준입니다.</li>
       <li><b>종합 점수</b> — 가중합 <span id="weights"></span>. 값이 없는 요소는 가중치에서 빠집니다.</li>
     </ul>
@@ -279,6 +281,10 @@ async function load(mkt) {
 }
 
 const ACT = { buy: ["매수 가능", "act-buy"], new: ["신규·내일 확인", "act-new"], hold: ["버퍼·보유 유지", "act-hold"], exit: ["청산 구간", "act-exit"] };
+function mvBadge(x) {
+  const m = x.minervini; if (!m || !m.passed) return "";
+  return `<span class="xbadge" style="margin:0 4px 0 0;background:var(--good-bg);color:var(--good-text)" title="트렌드 템플릿 8개 조건 통과${m.status ? " · " + esc(m.status) : ""}">🎯 통과</span>`;
+}
 function actBadge(x, d) {
   const a = ACT[x.action];
   if (!a) return "";
@@ -335,7 +341,7 @@ async function render() {
     const parts = ["technical", "flow", "fundamental", "news"].map((k) => isNum(sc[k]) ? Math.round(sc[k]) : "–").join(" · ");
     return `<tr class="row ${x.code === state.sel ? "sel" : ""}" data-code="${esc(x.code)}" tabindex="0">
       <td class="rank">${x.rank}</td>
-      <td><div class="nm">${esc(x.name)}${x.excluded ? '<span class="xbadge">⛔ 제외</span>' : ""}${actBadge(x, d)}</div><div class="cd">${esc(x.code)} · ${esc(x.board)}${x.streak > 1 ? ` · <span class="streak">${x.streak}일 연속</span>` : ""}</div></td>
+      <td><div class="nm">${esc(x.name)}${x.excluded ? '<span class="xbadge">⛔ 제외</span>' : ""}${actBadge(x, d)}</div><div class="cd">${mvBadge(x)}${esc(x.code)} · ${esc(x.board)}${x.streak > 1 ? ` · <span class="streak">${x.streak}일 연속</span>` : ""}</div></td>
       <td class="num">${fmtPrice(m.close, state.mkt)}</td>
       <td class="num ${cls(m.change_pct)}">${fmtPct(m.change_pct, 2)}</td>
       <td style="white-space:nowrap" title="기술·수급·재무·뉴스: ${parts}"><span class="bar"><i style="width:${sc.total || 0}%"></i></span><b>${fmtNum(sc.total, 1)}</b></td>

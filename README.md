@@ -49,6 +49,24 @@ cd docs && python -m http.server 8000   # 브라우저에서 http://localhost:80
 
 가중치·후보 수·추천 수·유동성 기준은 모두 `config.yaml` 에서 바꿀 수 있습니다.
 
+### 미너비니 모드 (`docs/minervini.html`)
+
+종합 점수와 **별개로** 계산합니다. 점수를 합산하지 않고 조건을 하나라도 어기면 탈락시킵니다.
+
+1. **트렌드 템플릿 8개 조건**을 모두 통과한 종목만 남깁니다. (유동성 필터를 통과한 전 종목 대상)
+2. 실제 스윙 고점·저점으로 조정 폭을 재서 **VCP**와 **피벗**을 찾습니다.
+3. 상태를 나눕니다.
+   - **매수 가능**: 거래량 1.4배 이상으로 피벗 돌파, 5거래일 이내, 피벗 +5% 이내
+   - **돌파 대기**: VCP는 완성됐지만 아직 돌파 전이거나 거래량이 부족
+   - **추격 금지**: 이미 많이 올랐거나 돌파한 지 오래됨
+   - **관찰**: 템플릿만 통과
+4. 손절은 마지막 수축 저점 바로 아래(최대 10%), **투자 비중 = 거래당 위험 ÷ 손절폭**(종목당 최대 25%)으로 계산합니다.
+   거래당 위험은 기본 1.25%이고 중립장은 절반, 하락장은 1/4로 줄입니다.
+
+투자금은 화면에서 입력하며 브라우저에만 저장됩니다. 기준값은 `config.yaml` 의 `minervini` 에서 바꿉니다.
+수축 비율, 추격 한도, 돌파 거래량, 시장별 위험 배수는 책의 고정 규칙이 아니라 이 구현에서 정한 값입니다.
+검증: `pip install pytest && python -m pytest tests`
+
 ## 4. 파일 구조
 
 ```
@@ -58,9 +76,11 @@ src/collect_kr.py         국장 수집
 src/collect_us.py         미장 수집
 src/indicators.py         기술적 지표·시그널
 src/scoring.py            점수화
+src/minervini.py          미너비니 모드 (트렌드 템플릿·VCP·매수 수량)
 src/news_ai.py            뉴스 + Claude 요약
 src/demo.py               데모용 가짜 데이터
 docs/index.html           대시보드
+docs/minervini.html       미너비니 모드 화면
 docs/data/kr.json, us.json, history.json   결과 데이터 (Actions가 자동 커밋)
 .github/workflows/daily.yml  자동 실행·배포
 ```
