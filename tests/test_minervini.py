@@ -64,6 +64,13 @@ def test_not_vcp(pts):
     assert not mv.find_vcp(make(pts), C)["valid"]
 
 
+def test_advance_is_not_a_contraction():
+    """저점이 고점보다 먼저 나온 상승 구간을 '깊은 조정'으로 합치면 안 된다."""
+    v = mv.find_vcp(make(UP + [(206, 96), (222, 108), (228, 103.5), (240, 108.5), (244, 105.2), (248, 108)]), C)
+    assert all(high_day < low_day for high_day, _, low_day, _ in v["points"]), v
+    assert v["depths"][0] < 6, v   # 96 → 108 상승을 11% 조정으로 세지 않음
+
+
 def test_volume_must_dry_up():
     df = make(UP + VCP, dry=False)
     df.iloc[242:, df.columns.get_loc("Volume")] = 3e6
