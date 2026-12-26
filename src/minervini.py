@@ -180,6 +180,8 @@ def find_vcp(df: pd.DataFrame, c: dict) -> dict:
         else:  # 폭이 비슷하거나 더 얕은 이웃 → 같은 수축으로 합침
             top = p if p["h"] >= f["h"] else f
             bot = p if p["l"] <= f["l"] else f
+            if bot["l_i"] < top["h_i"]:
+                break  # 저점이 고점보다 먼저 = 조정이 아니라 상승 구간 → 베이스는 그 뒤부터
             m = _box(top["h_i"], top["h"], bot["l_i"], bot["l"])
             m["start"] = p["h_i"]
             if m["depth"] > c["first_depth_max"]:
